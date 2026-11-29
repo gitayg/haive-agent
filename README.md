@@ -26,7 +26,9 @@ produced it.
 
 Downloads are anonymous from the GitHub Release. Pick the asset for your OS/arch:
 `it-ai-linux` · `it-ai-linux-arm64` · `it-ai-macos` · `it-ai-windows.exe`
-(same suffixes for `it-ai-mcp-*` and `itai-*`).
+(same suffixes for `it-ai-mcp-*` and `itai-*`). For a Linux server with no display, the agent also
+comes as `it-ai-linux-headless` · `it-ai-linux-arm64-headless` (see
+[Headless Linux servers](#headless-linux-servers-3190)).
 
 **macOS (Apple Silicon):**
 ```sh
@@ -537,6 +539,31 @@ On macOS the agent's free-RAM metric (`free_gb`) is total RAM × `kern.memorysta
 percentage macOS itself uses for memory pressure (3.17.0): sysinfo reported 0 GB available on macOS 27,
 which tripped the hub's low-memory alert. Linux and Windows are unchanged.
 
+## Headless Linux servers (3.19.0)
+
+The Linux agent (`it-ai-linux`, `it-ai-linux-arm64`) links the screen-capture stack: `libgbm`,
+`libwayland-client`, `libpipewire-0.3` and `libxcb`. A server without a desktop usually has none of
+them, and the agent then fails before it starts:
+`error while loading shared libraries: libgbm.so.1: cannot open shared object file`.
+The `.deb` (`apt install ./it-ai-linux.deb`) pulls those libraries in; the headless agent needs none.
+
+`it-ai-linux-headless` (x86-64) and `it-ai-linux-arm64-headless` are the same agent built without
+screen capture (`cargo build -p it-ai-agent --no-default-features`). They link only glibc, with the
+same glibc 2.31 floor, so they run on a bare Ubuntu 20.04+ server or container. Enroll and run them
+exactly like `it-ai`; everything except screen capture is the same code.
+
+- **No screenshot or live view.** `/frame`, `/screen` and `/stream` answer 500 with
+  `screen capture is not in this build: this is the headless agent (it-ai-linux-headless), for machines with no display`.
+  Click and type have no screen to act on either. Use `it-ai-linux` on a machine with a desktop.
+- **The hub can tell.** The hello's `screen` object carries `"headless_build": true` (false in every
+  other build).
+- **Updates stay headless.** A headless agent asks for `it-ai-linux-headless` (or
+  `it-ai-linux-arm64-headless`) in the hub's `/bin/SHA256SUMS` and `/bin/`, signed with the same
+  pinned key, so it never updates itself into the full build. There is no headless `.deb`.
+
+CI fails the release if the headless binary's ELF `NEEDED` list contains `libgbm`, `libwayland`,
+`libpipewire` or `libxcb`. Check a download yourself with `readelf -d it-ai-linux-headless | grep NEEDED`.
+
 ## Windows Update compliance check (3.18.0)
 
 `it-ai:os-updates/check` answers from the last Windows Update Agent search while it is under 6 h old
@@ -771,6 +798,8 @@ cargo build --release            # produces target/release/{IT-AI,it-ai-mcp,itai
 ```
 Linux release binaries are cross-linked against glibc 2.31 via `cargo-zigbuild` (see
 `.github/workflows/build.yml`) so one binary runs on Debian 12, Ubuntu 22.04+, and ARM SBCs.
+`cargo build --release -p it-ai-agent --no-default-features` builds the headless agent (no
+screen capture; see [Headless Linux servers](#headless-linux-servers-3190)).
 
 ### macOS app and DMG
 

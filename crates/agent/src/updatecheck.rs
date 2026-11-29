@@ -57,6 +57,13 @@ mod tests {
 c1144154de7dde53409d81d31fd80374d44e8835c4c6798cc452a4cbf84a9c34 *it-ai-windows.exe
 ";
 
+    const SUMS_HEADLESS: &str = "\
+009bc25bc08f94f90bc0497cae97a6c4da947ae6bc993009ca5cd4dcd2c487c6  it-ai-linux
+5ab0a8e4d0b9c2f3e1a7c6d5b4a3928170f6e5d4c3b2a1908f7e6d5c4b3a2910  it-ai-linux-arm64-headless
+7a3f2e1d0c9b8a7f6e5d4c3b2a19087f6e5d4c3b2a1908f7e6d5c4b3a2918076  it-ai-linux-headless
+316fb9095b7c8115a17a620d8cdd2163acc3c2d558a1db35ef961352fcf9ff38  it-ai-linux-arm64
+";
+
     #[test]
     fn finds_the_exact_asset_not_a_prefix_match() {
         assert_eq!(
@@ -71,6 +78,30 @@ c1144154de7dde53409d81d31fd80374d44e8835c4c6798cc452a4cbf84a9c34 *it-ai-windows.
         );
         assert!(published_hash(SUMS, "it-ai-windows.exe").is_some(), "binary-mode '*' marker");
         assert_eq!(published_hash(SUMS, "it-ai-macos"), None);
+    }
+
+    /// "it-ai-linux" and "it-ai-linux-arm64" are prefixes of their headless assets:
+    /// a full agent must never take a headless hash (or the reverse), whichever
+    /// line comes first.
+    #[test]
+    fn headless_assets_match_whole_names_only() {
+        assert_eq!(
+            published_hash(SUMS_HEADLESS, "it-ai-linux").as_deref(),
+            Some("009bc25bc08f94f90bc0497cae97a6c4da947ae6bc993009ca5cd4dcd2c487c6")
+        );
+        assert_eq!(
+            published_hash(SUMS_HEADLESS, "it-ai-linux-headless").as_deref(),
+            Some("7a3f2e1d0c9b8a7f6e5d4c3b2a19087f6e5d4c3b2a1908f7e6d5c4b3a2918076")
+        );
+        assert_eq!(
+            published_hash(SUMS_HEADLESS, "it-ai-linux-arm64").as_deref(),
+            Some("316fb9095b7c8115a17a620d8cdd2163acc3c2d558a1db35ef961352fcf9ff38")
+        );
+        assert_eq!(
+            published_hash(SUMS_HEADLESS, "it-ai-linux-arm64-headless").as_deref(),
+            Some("5ab0a8e4d0b9c2f3e1a7c6d5b4a3928170f6e5d4c3b2a1908f7e6d5c4b3a2910")
+        );
+        assert_eq!(published_hash(SUMS, "it-ai-linux-headless"), None);
     }
 
     /// The whole point: an unchanged binary must be recognised without a download.

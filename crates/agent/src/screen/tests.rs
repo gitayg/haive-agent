@@ -450,6 +450,11 @@ fn capabilities_list_h264_only_when_available() {
     assert_eq!(codecs[0], "tiles");
 }
 
+#[test]
+fn capabilities_say_whether_this_is_the_headless_build() {
+    assert_eq!(capabilities()["headless_build"], serde_json::json!(!cfg!(feature = "screen")));
+}
+
 // ---- real screen (manual) ----------------------------------------------------
 
 /// `cargo test -p it-ai-agent live_screen_sizes -- --ignored --nocapture`

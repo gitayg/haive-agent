@@ -59,7 +59,12 @@ pub fn capabilities() -> serde_json::Value {
     if crate::h264::available() {
         codecs.push("h264");
     }
-    serde_json::json!({"proto": 1, "codecs": codecs, "sas": crate::securedesk::sas_available()})
+    serde_json::json!({
+        "proto": 1,
+        "codecs": codecs,
+        "sas": crate::securedesk::sas_available(),
+        "headless_build": !cfg!(feature = "screen"),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

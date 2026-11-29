@@ -1051,11 +1051,24 @@ impl std::io::Read for CameraStream {
 }
 
 fn stream_screen(req: Request, cfg: &Config) {
+    // The first frame decides the answer: a device that cannot capture at all (the
+    // headless build, no display) says why with a 500, like /frame, instead of
+    // streaming empty parts forever.
+    let first = match cfg.grabber.grab_rgb(cfg.max_width) {
+        Ok(f) => crate::capture::jpeg(&f.img, cfg.quality),
+        Err(reason) => {
+            let _ = req.respond(Response::from_string(reason).with_status_code(500));
+            return;
+        }
+    };
+    let mut buf = frame_head(first.len());
+    buf.extend_from_slice(&first);
+    buf.extend_from_slice(b"\r\n");
     let reader = ScreenStream {
         grabber: cfg.grabber.clone(),
         quality: cfg.quality,
         max_width: cfg.max_width,
-        buf: Vec::new(),
+        buf,
         pos: 0,
     };
     let resp = Response::new(StatusCode(200), mjpeg_headers(), reader, None, None);

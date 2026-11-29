@@ -5,6 +5,7 @@
 mod agenthome;
 mod analysis;
 mod appbundle;
+mod asset;
 mod capture;
 mod cursor;
 mod config;
@@ -41,6 +42,7 @@ mod securedesk;
 mod shell;
 mod tls;
 #[cfg(target_os = "linux")]
+#[cfg_attr(not(feature = "screen"), path = "wayland_headless.rs")]
 mod wayland;
 mod wingetflags;
 #[cfg(windows)]
@@ -262,19 +264,6 @@ fn relay_id() -> String {
 /// The args to persist for autostart: the current invocation minus the one-shot
 /// persistence/detach flags, so the installed command re-runs in the same mode
 /// (relay or LAN) without re-triggering install or backgrounding.
-/// The release asset name for this platform + arch (matches build.yml suffixes),
-/// so auto-update pulls the right binary — e.g. an aarch64 Linux box (a Radxa/Pi)
-/// gets it-ai-linux-arm64, not the x86_64 one.
-fn agent_asset() -> String {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("windows", _) => "it-ai-windows.exe",
-        ("macos", _) => "it-ai-macos",
-        ("linux", "aarch64") => "it-ai-linux-arm64",
-        _ => "it-ai-linux",
-    }
-    .to_string()
-}
-
 /// The relay token is never persisted into the entry: see `prepare_persist_cred`.
 pub(crate) fn persist_args() -> Vec<String> {
     relaycred::strip_persist_args(std::env::args().skip(1))
@@ -658,7 +647,7 @@ fn main() {
         let (primary, fid, nm, si) = (mid.clone(), args.id.clone(), name.clone(), sysinfo.clone());
         let tok = args.relay_token.clone().or_else(|| std::env::var(relaycred::ENV_TOKEN).ok()).filter(|t| !t.is_empty());
         std::thread::spawn(move || discovery::register_loop(primary, fid, nm, port, scheme, si, tok));
-        let asset = agent_asset();
+        let asset = asset::agent_asset();
         let fid = args.id.clone();
         std::thread::spawn(move || discovery::auto_update_loop(mid, fid, asset));
     }
@@ -735,7 +724,7 @@ fn main() {
         println!("   relay: dialing {relay_addr} as {rid}");
         config::start_poll(Arc::clone(&cred));
         analysis::start(Arc::clone(&cred));
-        let asset = agent_asset();
+        let asset = asset::agent_asset();
         discovery::auto_update_relay(relay_addr.clone(), asset);
         // Give the loopback /ai/chat handler what it needs to reach the hub's
         // relay AI endpoint on the user's behalf (the tray chat talks to this).

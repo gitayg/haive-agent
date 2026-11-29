@@ -8,9 +8,18 @@ license.workspace = true
 name = "it-ai"
 path = "src/main.rs"
 
+# Screen capture (xcap + the PipeWire portal path). On Linux these link libgbm,
+# libwayland-client, libpipewire and libxcb at load time, so a server without a
+# desktop cannot even start the binary. `--no-default-features` builds the
+# headless agent (released as it-ai-linux-headless): same agent, every capture
+# answers that this build has none.
+[features]
+default = ["screen"]
+screen = ["dep:xcap", "dep:pipewire"]
+
 [dependencies]
 tiny_http = { version = "0.12", features = ["ssl-rustls"] }
-xcap = "0.9"
+xcap = { version = "0.9", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 # Pure-Rust X11 (XTEST) backend instead of the default `xdo` feature, which
 # hard-links libxdo.so.3 and makes the binary fail to load on a bare Ubuntu
@@ -119,7 +128,7 @@ windows = { version = "0.59", features = [
 # every Wayland desktop already ships.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
-pipewire = "0.9"
+pipewire = { version = "0.9", optional = true }
 # VPN exit (vpn.rs): Cloudflare's userspace WireGuard (BSD-3-Clause), used when
 # the kernel has no WireGuard module (Jetson/Tegra, some WSL2 and container
 # kernels). `device` is the TUN + UDP + UAPI layer; it needs only /dev/net/tun.

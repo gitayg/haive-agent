@@ -81,6 +81,31 @@ jobs:
             cp "${dir}/${b}${{ matrix.ext }}" "out/${b}-${{ matrix.suffix }}${{ matrix.ext }}"
           done
 
+      # The headless agent (it-ai-linux-headless, it-ai-linux-arm64-headless) for
+      # servers with no display: built without the `screen` feature, so it links none
+      # of the capture stack and loads on a box that lacks those libraries. Same
+      # triple and glibc floor as the full build; its own target dir so it never
+      # overwrites the full binaries. Lands in out/, so the signing, attestation,
+      # artifact upload, release upload and SHA256SUMS steps below all include it.
+      - name: Build headless agent (Linux, glibc 2.31 floor)
+        if: startsWith(matrix.os, 'ubuntu')
+        shell: bash
+        run: |
+          cargo zigbuild --release --target ${{ matrix.triple }}.2.31 -p it-ai-agent --bin it-ai --no-default-features --target-dir target-headless
+          cp "target-headless/${{ matrix.triple }}/release/it-ai" "out/it-ai-${{ matrix.suffix }}-headless"
+
+      - name: Check the headless agent links no screen-capture library
+        if: startsWith(matrix.os, 'ubuntu')
+        shell: bash
+        run: |
+          bin="out/it-ai-${{ matrix.suffix }}-headless"
+          needed="$(readelf -d "$bin" | grep NEEDED)"
+          echo "$needed"
+          if echo "$needed" | grep -E 'libgbm|libwayland|libpipewire|libxcb'; then
+            echo "::error::$bin links a screen-capture library (above); the headless build must not"
+            exit 1
+          fi
+
       # A .deb so `apt install ./it-ai-linux.deb` pulls the agent's runtime libs
       # automatically (the screen-capture stack: libgbm/libwayland/libpipewire/
       # libxcb) instead of failing at load with "cannot open shared object file"
