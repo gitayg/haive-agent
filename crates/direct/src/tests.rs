@@ -174,3 +174,27 @@ fn fleet_text_surfaces_stop_skip_and_refusal() {
     assert_eq!(reply::fmt_fleet(&ok), "### a\n1\n\n### b\n2");
     assert_eq!(reply::fmt_fleet(&json!({"ok": true, "count": 0, "results": []})), "no devices");
 }
+
+#[tokio::test]
+async fn resolve_reuses_the_device_list_and_refetches_on_a_miss() {
+    let n = Arc::new(AtomicUsize::new(0));
+    let c = n.clone();
+    let hub = FakeHub::start(move |r| {
+        assert_eq!(r.path, "/m/agents");
+        let mut agents = vec![json!({"name": "mac", "ip": "hc-1", "scheme": "relay"})];
+        if c.fetch_add(1, Ordering::SeqCst) > 0 {
+            agents.push(json!({"name": "atom", "ip": "hc-2", "scheme": "relay"}));
+        }
+        testhub::json(200, json!({"agents": agents}))
+    });
+    let ctl = ctl(&hub);
+    for _ in 0..3 {
+        assert_eq!(ctl.resolve("mac").await.unwrap(), "relay://hc-1");
+    }
+    assert_eq!(hub.hits("/m/agents").len(), 1, "three resolves, one device list");
+    assert_eq!(ctl.resolve("atom").await.unwrap(), "relay://hc-2", "a name the cached list lacks is looked up afresh");
+    assert_eq!(hub.hits("/m/agents").len(), 2);
+    assert_eq!(ctl.resolve("atom").await.unwrap(), "relay://hc-2");
+    assert!(ctl.resolve("nope").await.unwrap_err().starts_with("no device matching 'nope'"));
+    assert_eq!(hub.hits("/m/agents").len(), 3);
+}

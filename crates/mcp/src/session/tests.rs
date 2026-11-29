@@ -121,7 +121,7 @@ async fn a_revoked_session_token_is_reminted_once_and_the_call_still_runs() {
     dead.lock().unwrap().push("S1".into());
     assert_eq!(s.call("run_command", json!({"device": "pc1", "command": "uptime"})).await, "ran\n");
     assert_eq!(minted.load(Ordering::SeqCst), 2, "one re-mint");
-    assert_eq!(mtoks(&h, "/m/exec"), ["S1", "S2"], "the command ran once per call, the second time on the new token");
+    assert_eq!(mtoks(&h, "/m/exec"), ["S1", "S1", "S2"], "the device name resolves from the kept list, so the revoked S1 is refused (401, nothing ran) on the command itself, which then runs once on the new token");
     assert_eq!(mtoks(&h, "/m/session-token"), ["TOK", "TOK"]);
 }
 
@@ -147,7 +147,7 @@ async fn a_reminted_token_that_is_rejected_too_falls_back_to_the_configured_toke
     // S1 revoked, and S2 is dead on arrival too.
     dead.lock().unwrap().extend(["S1".to_string(), "S2".to_string()]);
     assert_eq!(s.call("run_command", json!({"device": "pc1", "command": "uptime"})).await, "ran\n");
-    assert_eq!(mtoks(&h, "/m/exec"), ["S1", "TOK"]);
+    assert_eq!(mtoks(&h, "/m/exec"), ["S1", "S1", "TOK"], "the second S1 attempt is refused (401) before it runs");
     assert_eq!(minted.load(Ordering::SeqCst), 2);
 }
 
@@ -161,7 +161,7 @@ async fn a_remint_the_hub_refuses_falls_back_to_the_configured_token() {
     dead.lock().unwrap().push("S1".into());
     assert_eq!(s.call("run_command", json!({"device": "pc1", "command": "uptime"})).await, "ran\n");
     assert_eq!(s.call("run_command", json!({"device": "pc1", "command": "uptime"})).await, "ran\n");
-    assert_eq!(mtoks(&h, "/m/exec"), ["S1", "TOK", "TOK"]);
+    assert_eq!(mtoks(&h, "/m/exec"), ["S1", "S1", "TOK", "TOK"], "the second S1 attempt is refused (401) before it runs");
     assert_eq!(h.hits("/m/session-token").len(), 2, "the first mint and the one refused re-mint, nothing after");
 }
 

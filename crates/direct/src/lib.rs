@@ -20,10 +20,11 @@
 //! `/m/direct`. The agent applies exactly the same `privileged_path` token gate to
 //! a LAN request as to a relayed one.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+pub mod agents_cache;
 pub mod op;
 pub mod reply;
 pub mod route;
@@ -32,6 +33,7 @@ pub mod testhub;
 
 pub use op::{Body, Method, Op, TargetIn};
 use op::{encode_query, urlencode};
+use agents_cache::AgentsCache;
 use reply::{Reply, Settled, Wait};
 use route::{Route, RouteCache};
 
@@ -79,6 +81,7 @@ pub struct Controller {
     password: Option<String>,
     ca_client: tokio::sync::OnceCell<reqwest::Client>,
     routes: RouteCache,
+    agents: AgentsCache,
 }
 
 impl Controller {
@@ -91,6 +94,7 @@ impl Controller {
             password: None,
             ca_client: tokio::sync::OnceCell::new(),
             routes: RouteCache::default(),
+            agents: AgentsCache::default(),
         }
     }
 
@@ -127,9 +131,19 @@ impl Controller {
         Ok(serde_json::from_value(v["agents"].clone()).unwrap_or_default())
     }
 
-    /// Resolve a device name (exact, then substring) to its hub proxy target.
+    /// Resolve a device name (exact, then substring) to its hub proxy target,
+    /// from the device list fetched in the last `agents_cache::TTL` when it
+    /// matches exactly one device, else from a fresh one.
     pub async fn resolve(&self, name: &str) -> Result<String, String> {
+        if let Some(target) = self.agents.get(Instant::now()).and_then(|a| self.pick(&a, name).ok()) {
+            return Ok(target);
+        }
         let agents = self.agents().await?;
+        self.agents.put(Instant::now(), agents.clone());
+        self.pick(&agents, name)
+    }
+
+    fn pick(&self, agents: &[AgentInfo], name: &str) -> Result<String, String> {
         let exact: Vec<&AgentInfo> =
             agents.iter().filter(|a| a.name.eq_ignore_ascii_case(name) || a.ip == name).collect();
         let m: Vec<&AgentInfo> = if exact.is_empty() {

@@ -27,6 +27,7 @@ mod freemem;
 mod presence;
 mod reap;
 mod relay;
+mod relay_batch;
 mod relay_body;
 mod relay_redirect;
 mod relaycred;

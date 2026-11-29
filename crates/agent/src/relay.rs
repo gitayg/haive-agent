@@ -5,7 +5,7 @@
 // hub over ordinary HTTP long-poll — so it traverses NAT and rides a single
 // HTTPS endpoint (PaaS bypass path):
 //   POST /relay/hello   — register + heartbeat (fresh sysinfo/metrics)
-//   GET  /relay/poll    — long-poll for the next request the hub wants run
+//   GET  /relay/poll    — long-poll for the requests the hub wants run (relay_batch.rs)
 //   GET  /relay/body    — fetch a request body the hub staged (relay_body.rs)
 //   POST /relay/reply   — stream the response back (chunked upload)
 // Each request is satisfied by calling our own loopback server, so every
@@ -43,7 +43,7 @@ pub(crate) fn hello_url(base: &str, relay_id: &str, token: &str) -> String {
 }
 
 pub(crate) fn poll_url(base: &str, relay_id: &str, token: &str) -> String {
-    format!("{base}/relay/poll?{}", auth_query(relay_id, token))
+    format!("{base}/relay/poll?{}&batch=1", auth_query(relay_id, token))
 }
 
 pub(crate) fn body_url(base: &str, relay_id: &str, token: &str, req_id: u64) -> String {
@@ -129,8 +129,10 @@ pub fn relay_loop(name: String, sysinfo: serde_json::Value, cred: Arc<RelayCred>
                 }
                 let mut body = String::new();
                 if resp.into_reader().read_to_string(&mut body).is_ok() && !body.is_empty() {
-                    let c = Arc::clone(&cred);
-                    std::thread::spawn(move || handle_req(&c, &body));
+                    for req in crate::relay_batch::requests(&body) {
+                        let c = Arc::clone(&cred);
+                        std::thread::spawn(move || handle_req(&c, &req));
+                    }
                 }
             }
             Err(_) => {
@@ -247,6 +249,7 @@ mod tests {
             assert!(q.split('&').any(|kv| kv == "tok=hdev_x"), "no tok= in {u}");
         }
         assert!(urls[0].ends_with("&ds=1"), "hello must ask for a device secret: {}", urls[0]);
+        assert!(urls[1].ends_with("?id=hc-0badf00d&tok=hdev_x&batch=1"), "the poll must ask for a batch: {}", urls[1]);
     }
 
     #[test]

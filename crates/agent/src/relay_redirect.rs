@@ -48,9 +48,17 @@ pub(crate) enum Body<'a> {
     Stream(Option<&'a str>, Box<dyn Read + 'a>),
 }
 
+/// ureq keeps ONE idle connection per host by default. The long-poll's
+/// connection comes back to the pool each time a poll returns and evicts the one
+/// the last reply used, so every reply paid a new TCP+TLS handshake (2 extra round
+/// trips). Two keeps the poll's and one warm one for replies and hellos; the 10 s
+/// hello reuses that warm one, so it never sits idle long enough for a NAT or the
+/// hub's proxy to drop it (ureq 2 has no idle expiry of its own).
+const IDLE_PER_HOST: usize = 2;
+
 fn agent() -> &'static ureq::Agent {
     static A: OnceLock<ureq::Agent> = OnceLock::new();
-    A.get_or_init(|| ureq::AgentBuilder::new().redirects(0).build())
+    A.get_or_init(|| ureq::AgentBuilder::new().redirects(0).max_idle_connections_per_host(IDLE_PER_HOST).build())
 }
 
 /// `to` is https, on `from`'s host or a subdomain of it, on `from`'s port or the
@@ -219,6 +227,9 @@ pub(crate) mod testhub {
         to.host_str() == from.host_str() && to.port_or_known_default() == from.port_or_known_default()
     }
 }
+
+#[cfg(test)]
+mod pool_tests;
 
 #[cfg(test)]
 mod tests {

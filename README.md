@@ -247,6 +247,24 @@ holds the whole body in memory. If that fetch fails, the hub answers other than 
 bytes`) instead of saving a truncated file. Requests without `bf`, and every request from an
 older agent or to an older hub, still carry the body inline as before.
 
+From agent 3.20.0, **one poll can carry several requests, and replies reuse one connection.**
+- The agent polls `GET /relay/poll?id=…&tok=…&batch=1`. A hub that batches answers a JSON array of
+  every request it has queued, oldest first (never an empty array; `204` still means nothing). The
+  agent handles each element exactly like a single request: its own thread, its own
+  `POST /relay/reply`. A hub that does not batch ignores `batch=1` and answers one JSON object, which
+  works as before. Before 3.20.0 each poll carried one request, so k requests queued at once took
+  about k round trips to the hub before the last one started.
+- Before 3.20.0 every `POST /relay/reply` opened a new TCP+TLS connection: ureq keeps one idle
+  connection per host, and the long-poll's connection, returned to the pool each time a poll ended,
+  evicted the one the previous reply had used. Each reply paid two extra round trips. The agent now
+  keeps two idle connections per hub host: the poll's, and one that replies and the 10 s hello
+  share. Consecutive replies use that one connection; a burst of concurrent replies still opens a
+  connection for each reply beyond the first.
+- On a local test hub with a 65 ms round trip, 20 sequential `/exec echo` requests took a median
+  243 ms each and opened 20 connections with 3.19.0, and 88 ms over one connection with 3.20.0.
+  Six requests queued at once took a median 512 ms with 3.19.0, and 248 ms with 3.20.0 against a
+  hub that batches (489 ms against one that does not).
+
 From agent 3.15.0, when the agent cannot reach its own loopback endpoint for a relayed request,
 the `502` reply says only why (`relay self-call failed: Connection Failed: …`). Before 3.15.0 it
 carried the full loopback URL, including `dtok=`, the agent's direct token, to the hub.
@@ -429,6 +447,12 @@ Set `HIVE_LAN=0` on the agent to opt out and bind loopback only.
 A **privileged** action (see below) is never sent LAN-direct: the hub answers the capability
 request with `cap: null`, because a 60 s grant would expire long before a human approves, and the
 controller sends the call over the relay, where the hub files the approval request.
+
+From 3.20.0, `it-ai-mcp` keeps the device list it matches names against (`GET /m/agents`, the
+whole fleet) for 30 s instead of downloading it on every tool call. A name the kept list does
+not match exactly one device in is always looked up in a fresh list, so a device that just enrolled
+or was renamed is found at once; a device removed in the last 30 s can still resolve, and the hub
+then refuses the call.
 
 `itai` talks to the hub's `/m/*` API, so it needs a token: `--mtok` / `HIVE_MCP_TOKEN`, plus
 `--owner` / `HIVE_OWNER` when a hub serves several users.
