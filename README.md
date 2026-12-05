@@ -28,7 +28,8 @@ Downloads are anonymous from the GitHub Release. Pick the asset for your OS/arch
 `it-ai-linux` · `it-ai-linux-arm64` · `it-ai-macos` · `it-ai-windows.exe`
 (same suffixes for `it-ai-mcp-*` and `itai-*`). For a Linux server with no display, the agent also
 comes as `it-ai-linux-headless` · `it-ai-linux-arm64-headless` (see
-[Headless Linux servers](#headless-linux-servers-3190)).
+[Headless Linux servers](#headless-linux-servers-3190)). The FIPS build has its own `-fips` assets,
+including `it-ai-linux-fips.deb` · `it-ai-linux-arm64-fips.deb` (see [FIPS build](#fips-build)).
 
 **macOS (Apple Silicon):**
 ```sh
@@ -888,10 +889,31 @@ build. Details: `docs/FIPS-MODE.md`.
 **Release assets** (signed, attested and listed in `SHA256SUMS` like the others):
 `it-ai-linux-fips`, `it-ai-linux-arm64-fips`, `it-ai-linux-headless-fips`,
 `it-ai-linux-arm64-headless-fips`, `itai-linux-fips`, `itai-linux-arm64-fips`,
-`it-ai-mcp-linux-fips`, `it-ai-mcp-linux-arm64-fips`. A FIPS agent updates itself only to its own
-`-fips` asset, refuses a hub-pushed `/update` whose file is not a `-fips` asset (a hub that does
+`it-ai-mcp-linux-fips`, `it-ai-mcp-linux-arm64-fips`, and from 3.24.2 the FIPS full agent as a
+`.deb`, `it-ai-linux-fips.deb` and `it-ai-linux-arm64-fips.deb`. A FIPS agent updates itself only
+to its own `-fips` asset, refuses a hub-pushed `/update` whose file is not a `-fips` asset (a hub that does
 not know the agent is FIPS would otherwise install the default build), and on macOS never moves
 into IT-AI.app, which is the default build.
+
+**A FIPS `.deb`, and no libraries the default build does not need (3.24.2).** The full FIPS agent
+links the same screen-capture libraries as the default one, so on a box without them it does not
+start; install it from its `.deb` and apt pulls them in:
+
+```sh
+curl -fsSLO https://github.com/gitayg/haive-agent/releases/latest/download/it-ai-linux-arm64-fips.deb
+sudo apt install ./it-ai-linux-arm64-fips.deb      # x86-64: it-ai-linux-fips.deb
+it-ai --version                                    # ends with "fips: true"
+```
+
+The package is `it-ai-fips`. It installs `/usr/bin/it-ai`, as the default `it-ai` package does, so
+it `Conflicts`/`Replaces`/`Provides` `it-ai`: installing either `.deb` removes the other. Its
+`Depends` come from the binary's ELF `NEEDED` list: `libc6, libgbm1, libgcc-s1, libpipewire-0.3-0,
+libwayland-client0, libxcb1`. In 3.24.1 `it-ai-linux-arm64-fips` also needed `libEGL.so.1`,
+`libwayland-server.so.0` and `librt.so.1` without using them (its headless build `librt.so.1` and
+`libm.so.6`), because aarch64 was linked by GNU ld instead of rust-lld (`docs/FIPS-MODE.md`), and
+it would not start without `libegl1`. From 3.24.2 CI fails the release if any FIPS binary needs a library its default
+counterpart does not, except `libgcc_s.so.1` (Rust's unwinder, in `libgcc-s1`, which every glibc
+system has).
 
 **Platforms: Linux only.** AWS-LC builds its FIPS module as a static library only on Linux (on
 macOS its CMake stops with "Static FIPS build of AWS-LC is supported only on Linux"); on macOS and

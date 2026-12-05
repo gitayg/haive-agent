@@ -108,12 +108,45 @@ needs FIPS end to end must put a FIPS-mode TLS terminator in front of the hub.
   `d5e5f3d0…a56`, the same as noble's `.dsc`), built with every optional feature off, used for its
   headers and to link `libpipewire-0.3.so.0`. At run time the agent loads the system's PipeWire,
   as the default build does. `itai`, `it-ai-mcp` and the headless agent do not link PipeWire.
-- The full FIPS agent's `NEEDED` list is not identical to the default build's (CI run 47545964271,
-  compared with the v3.22.0 `it-ai-linux`/`it-ai-linux-arm64`): both architectures add
-  `libgcc_s.so.1` (and aarch64 `librt.so.1`), and aarch64 also adds `libEGL.so.1` and
-  `libwayland-server.so.0`. A desktop with the default build's libraries normally has these too
-  (Debian/Ubuntu's `libgbm1` depends on `libwayland-server0`), but a box without `libegl1` cannot
-  start `it-ai-linux-arm64-fips`. Not yet explained or changed.
+- The 3.24.1 FIPS binaries needed libraries the default build does not (compared with the v3.24.1
+  default assets): `libgcc_s.so.1` on both architectures, and on aarch64 also `libEGL.so.1`,
+  `libwayland-server.so.0` and `librt.so.1` (full agent) and `librt.so.1` and `libm.so.6`
+  (headless agent), so `it-ai-linux-arm64-fips` did not start on a box without `libegl1`.
+  Root cause, measured in the pinned aarch64 image (3.24.2): the link differs, not the code.
+  rustc links `x86_64-unknown-linux-gnu` with its bundled rust-lld but `aarch64-unknown-linux-gnu`
+  with the system `cc` and GNU ld 2.41 (`readelf -p .comment`: v3.24.1's `it-ai-linux-fips` says
+  `Linker: LLD 23.1.5`, `it-ai-linux-arm64-fips` names no linker; the default assets say
+  `Linker: LLD 18.1.6`, zig's). The `-l` flags are the same on both (`cargo rustc -- --print
+  link-args`: `-lEGL` from `khronos-egl`, which xcap's `libwayshot-xcap` uses with its `static`
+  feature; `-lwayland-server` from `wayland-sys`'s `server` feature, which the `gbm` crate turns on;
+  `-lrt` and `-lm` from std), all after `-Wl,--as-needed`. The binary binds no symbol from
+  `libEGL`, `libwayland-server` or `librt` (`nm -D --undefined-only` shares none with their
+  exports; `LD_DEBUG=bindings` binds nothing to them), so they come from code that `--gc-sections`
+  later removes, which GNU ld still counts as a use for `--as-needed` and lld does not (GNU ld's
+  `-Wl,-y,eglGetDisplay`: referenced by the `libwayshot-xcap` rlib, defined by `libEGL.so`; the
+  linked binary imports no `egl*` symbol). Fix: the
+  FIPS build links with rust-lld on both architectures (`RUSTFLAGS="-C link-arg=-fuse-ld=lld
+  -C link-arg=-B<sysroot>/lib/rustlib/<host>/bin/gcc-ld"`, what rustc does by default on x86_64);
+  then the aarch64 full agent needs exactly the default build's libraries plus `libgcc_s.so.1`, and
+  still prints `fips: true`.
+- `libgcc_s.so.1` stays, on both architectures: Rust's std unwinds through it on `*-linux-gnu`
+  (the binary binds `_Unwind_Resume`, `_Unwind_Backtrace` and twelve more `_Unwind_*` symbols to
+  it), while the default build gets an unwinder from zig, linked in. It is in `libgcc-s1`, which
+  Debian/Ubuntu's `libc6` depends on, so every glibc system has it. Removing it would need a
+  statically linked unwinder (`-Z` flags, nightly only).
+- Checked on every release (`build.yml`, "Check the FIPS binaries need no library the default
+  build does not"): each `<asset>-fips` is compared with `<asset>` built in the same job, and any
+  `NEEDED` entry of the FIPS binary that the default one lacks, other than `libgcc_s.so.1`, fails
+  the build. On the v3.24.1 assets it fails `it-ai-linux-arm64-fips` (`libEGL.so.1 librt.so.1
+  libwayland-server.so.0`) and `it-ai-linux-arm64-headless-fips` (`libm.so.6 librt.so.1`).
+- From 3.24.2 the FIPS full agent also ships as a `.deb`: `it-ai-linux-fips.deb` and
+  `it-ai-linux-arm64-fips.deb`, package `it-ai-fips`, signed (`.sig`, `.mldsa65.sig`), attested and
+  in `SHA256SUMS` like the default `.deb` (neither `.deb` has an SBOM; the binary inside has one,
+  `it-ai-linux[-arm64]-fips.cdx.json`). Its `Depends` come from the binary's `NEEDED` list
+  (`libc6, libgbm1, libgcc-s1, libpipewire-0.3-0, libwayland-client0, libxcb1`), so
+  `apt install ./it-ai-linux-arm64-fips.deb` pulls in the capture libraries. It installs
+  `/usr/bin/it-ai`, like the default package, and so `Conflicts`/`Replaces`/`Provides` `it-ai`:
+  apt removes one package when the other is installed. There is no headless `.deb`.
 - Measured on CI (ubuntu:20.04, glibc 2.31): `it-ai-linux[-arm64]-headless-fips`, `itai-*-fips` and
   `it-ai-mcp-*-fips` start and print `fips: true`. The full agent cannot start on Ubuntu 20.04,
   FIPS or not: 20.04 has no `libpipewire-0.3` (only 0.2); on ubuntu:22.04 with its capture
