@@ -306,6 +306,14 @@ carried the full loopback URL, including `dtok=`, the agent's direct token, to t
 
 ## Verify what you downloaded
 
+**Complete releases only (3.24.1).** A tag's release stays a draft while CI builds, signs and
+checksums it, and is published (and made latest) only after every one of those jobs has succeeded,
+so `releases/latest/download/...` never points at a release missing a platform, its signatures or
+`SHA256SUMS`. Before 3.24.1 each job published as it finished: v3.24.0 went out without its Linux
+binaries, signatures and `SHA256SUMS` and is marked pre-release. IT-AI.app (`IT-AI.dmg`,
+`IT-AI-macos.zip`) is still built on Codemagic after the release is published and arrives some
+minutes later.
+
 **Integrity** — every release ships a `SHA256SUMS`:
 ```sh
 curl -fsSL -O https://github.com/gitayg/haive-agent/releases/latest/download/SHA256SUMS
@@ -864,6 +872,19 @@ power-on self-tests failed, it exits with `FIPS build: the AWS-LC FIPS module is
 `itai`, `it-ai-mcp`), and the agent's relay hello carries `"fips": true` in its sysinfo. The default
 build adds neither.
 
+**How the release assets are built (3.24.1).** Natively, inside AlmaLinux 8 (the
+`manylinux_2_28` image, glibc 2.28, GCC 14, pinned by digest), not cross-linked with
+`cargo-zigbuild` like the default build: AWS-LC compiles its FIPS module to assembly and delocates
+it, and cross-building that (added in 3.23.0, which was never tagged) failed on both architectures
+in v3.24.0's release run (x86_64: the module, compiled against the runner's glibc 2.39 headers,
+could not link against glibc 2.31, `undefined symbol: __isoc23_sscanf`; aarch64: clang's assembler
+rejected the delocated module, `fixup value out of range`). So v3.24.0 has no Linux FIPS
+binaries; 3.24.1 is the first release with them. Every FIPS binary needs no glibc newer than 2.28,
+and CI checks each prints `fips: true` and loads no AWS-LC shared library. The full agent is built against PipeWire 1.0.5
+(Ubuntu 24.04's, the one the default build uses), because AlmaLinux 8's 0.3.6 is too old for the
+screen-capture crates; it loads the system's `libpipewire-0.3.so.0` at run time like the default
+build. Details: `docs/FIPS-MODE.md`.
+
 **Release assets** (signed, attested and listed in `SHA256SUMS` like the others):
 `it-ai-linux-fips`, `it-ai-linux-arm64-fips`, `it-ai-linux-headless-fips`,
 `it-ai-linux-arm64-headless-fips`, `itai-linux-fips`, `itai-linux-arm64-fips`,
@@ -1183,7 +1204,9 @@ lines and output. Install it by copying `skills/it-ai` into `~/.claude/skills/`.
 cargo build --release            # produces target/release/{IT-AI,it-ai-mcp,itai}
 ```
 Linux release binaries are cross-linked against glibc 2.31 via `cargo-zigbuild` (see
-`.github/workflows/build.yml`) so one binary runs on Debian 12, Ubuntu 22.04+, and ARM SBCs.
+`.github/workflows/build.yml`) so one binary runs on Debian 12, Ubuntu 22.04+, and ARM SBCs. The
+FIPS binaries are the exception: built natively in AlmaLinux 8 (glibc 2.28), see
+[FIPS build](#fips-build).
 `cargo build --release -p it-ai-agent --no-default-features` builds the headless agent (no
 screen capture; see [Headless Linux servers](#headless-linux-servers-3190)). `--features fips`
 builds the FIPS variant (Linux; see [FIPS build](#fips-build)).

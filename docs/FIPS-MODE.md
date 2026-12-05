@@ -86,3 +86,41 @@ needs FIPS end to end must put a FIPS-mode TLS terminator in front of the hub.
   library, so the `-fips` release assets are Linux (x86_64, aarch64) only.
 - rustls 0.23.48 reports `X25519MLKEM768` `fips() == true` in FIPS mode (ML-KEM first), so it is in
   the group list. The live hub (Caddy) negotiates it with a FIPS client after a HelloRetryRequest.
+
+## Facts confirmed (2026-12-05, release build, 3.24.1)
+
+- The Linux FIPS assets are built natively inside AlmaLinux 8 (`quay.io/pypa/manylinux_2_28_x86_64`
+  and `_aarch64`, tag `2026.12.05-4`, pinned by digest in `build.yml`): glibc 2.28, GCC 14.2.1
+  (gcc-toolset-14) compiles and assembles the module, Go 1.26 (AppStream) runs delocate, Rust is the
+  runner's own version. CMake records `CMAKE_C_COMPILER_ID "GNU"` for the module.
+- Why not `cargo-zigbuild` like the default build: the first CI run of the cross-built FIPS step
+  (v3.24.0, run 47542698914) failed on both runners. x86_64 (ubuntu-24.04): the module, compiled by
+  clang against the runner's glibc 2.39 headers, then linked by zig against glibc 2.31, left
+  `ld.lld: error: undefined symbol: __isoc23_sscanf` and `__isoc23_strtol` when linking `itai` and
+  `it-ai-mcp`. aarch64 (ubuntu-24.04-arm): clang's assembler rejected the delocated module,
+  `bcm-delocated-*.s: error: fixup value out of range` (on `adr` instructions), in
+  `bcm_hashunset.dir/bcm-delocated.S.o`. Built natively with GCC, both architectures build and
+  pass the checks below.
+- AlmaLinux 8 ships PipeWire 0.3.6. `libspa-sys` 0.9.2 does not compile against it (`type-info.c`:
+  `spa_type_param_latency`, `spa_type_param_process_latency`, `spa_type_bluetooth_audio_codec` and
+  eight more undeclared), so the full agent builds against PipeWire 1.0.5, the version Ubuntu 24.04
+  ships and the default build compiles against: Ubuntu's `pipewire_1.0.5.orig.tar.bz2` (SHA-256
+  `d5e5f3d0…a56`, the same as noble's `.dsc`), built with every optional feature off, used for its
+  headers and to link `libpipewire-0.3.so.0`. At run time the agent loads the system's PipeWire,
+  as the default build does. `itai`, `it-ai-mcp` and the headless agent do not link PipeWire.
+- The full FIPS agent's `NEEDED` list is not identical to the default build's (CI run 47545964271,
+  compared with the v3.22.0 `it-ai-linux`/`it-ai-linux-arm64`): both architectures add
+  `libgcc_s.so.1` (and aarch64 `librt.so.1`), and aarch64 also adds `libEGL.so.1` and
+  `libwayland-server.so.0`. A desktop with the default build's libraries normally has these too
+  (Debian/Ubuntu's `libgbm1` depends on `libwayland-server0`), but a box without `libegl1` cannot
+  start `it-ai-linux-arm64-fips`. Not yet explained or changed.
+- Measured on CI (ubuntu:20.04, glibc 2.31): `it-ai-linux[-arm64]-headless-fips`, `itai-*-fips` and
+  `it-ai-mcp-*-fips` start and print `fips: true`. The full agent cannot start on Ubuntu 20.04,
+  FIPS or not: 20.04 has no `libpipewire-0.3` (only 0.2); on ubuntu:22.04 with its capture
+  libraries installed it prints `fips: true`.
+- Checked on every release (`build.yml`, "Check the FIPS binaries start in FIPS mode"): each binary
+  prints `fips: true` from `--version`, has no `NEEDED` AWS-LC library, and its newest `GLIBC_`
+  symbol is at most 2.31 (measured: 2.28 on both architectures).
+- A release is published only after every build, signature, SBOM and checksum job succeeded; until
+  then it is a draft. v3.24.0, published by the old per-job uploads without Linux assets, is marked
+  pre-release and has no FIPS binaries.

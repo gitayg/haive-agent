@@ -11,7 +11,32 @@ permissions:
   attestations: write    # store the signed build-provenance attestations
 
 jobs:
+  # A tag's release stays a DRAFT while the jobs below upload to it, and only the publish job at the
+  # end makes it public (and latest), once every build, signature, SBOM and checksum job has
+  # succeeded. Before 3.24.1 each job uploaded straight to a published release, so when the Linux
+  # builds failed for v3.24.0 the macOS and Windows jobs had already published a "latest" release
+  # without Linux binaries, signatures or SHA256SUMS, and releases/latest/download/it-ai-linux broke.
+  # This job creates that draft once, so the uploading jobs never race to create duplicates (GitHub
+  # allows several drafts for one tag). A release that already exists for the tag (a re-run) is
+  # kept as it is. Runs on every trigger so the jobs that need it also run on workflow_dispatch;
+  # only a tag creates a release.
+  release-draft:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create the draft release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft,url; then
+            echo "A release for $TAG exists; uploading to it as it is"
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes ""
+          fi
+
   build:
+    needs: release-draft
     strategy:
       fail-fast: false
       matrix:
@@ -108,31 +133,65 @@ jobs:
           fi
 
       # The FIPS build (docs/FIPS-MODE.md, README "FIPS build"): every cryptographic call goes
-      # through the AWS-LC FIPS module (aws-lc-fips-sys, which needs Go and CMake: installed
-      # above), linked statically. Linux only: AWS-LC builds its FIPS module as a static library
-      # only on Linux ("Static FIPS build of AWS-LC is supported only on Linux"); on macOS and
-      # Windows it would be a shared library next to the binary, which these single-file assets,
-      # their signatures and the agent's self-update do not carry. Same triple and glibc floor as
-      # the default build; its own target dirs. Assets: <binary>-<suffix>-fips and
-      # it-ai-<suffix>-headless-fips, signed, attested and checksummed by the steps below.
-      # The module itself is compiled by clang, not zig cc: AWS-LC compiles bcm.c with `-S` into
-      # the object path and delocates that assembly, and zig cc does not write it there
-      # ("ar: error: CMakeFiles/bcm_c_generated_asm.dir/bcm.c.o: No such file or directory").
-      # A CMake toolchain file for the target replaces the one cargo-zigbuild would set; zig still
-      # links everything against glibc 2.31 (checked below).
-      - name: Build FIPS binaries (Linux, glibc 2.31 floor)
+      # through the AWS-LC FIPS module (aws-lc-fips-sys), linked statically. Linux only: AWS-LC
+      # builds its FIPS module as a static library only on Linux ("Static FIPS build of AWS-LC is
+      # supported only on Linux"); on macOS and Windows it would be a shared library next to the
+      # binary, which these single-file assets, their signatures and the agent's self-update do not
+      # carry. Assets: <binary>-<suffix>-fips and it-ai-<suffix>-headless-fips, signed, attested and
+      # checksummed by the steps below.
+      # Built natively, not with cargo-zigbuild, inside AlmaLinux 8 (the manylinux_2_28 image,
+      # glibc 2.28, GCC 14), pinned by digest: AWS-LC compiles its FIPS module to assembly and
+      # delocates it, which wants the target's own toolchain and headers. Cross-built here (the
+      # v3.24.0 run) it failed both ways: x86_64, compiled by clang against this runner's glibc 2.39
+      # headers and linked by zig against glibc 2.31, could not link (undefined symbol
+      # __isoc23_sscanf, __isoc23_strtol); aarch64, clang's assembler refused the delocated module
+      # (bcm-delocated.S: "fixup value out of range"). In the container GCC builds and assembles the
+      # module and every binary links against glibc 2.28, under the 2.31 floor (checked below).
+      # AlmaLinux 8's own PipeWire is 0.3.6, too old for libspa-sys 0.9 (its type-info.c needs
+      # spa_type_param_latency and others), so the full agent builds against PipeWire 1.0.5, the
+      # version Ubuntu 24.04 ships and the default build uses: Ubuntu's orig tarball, checked by
+      # SHA-256, built once into /opt/pipewire for its headers and libpipewire-0.3.so.0. Rust is the
+      # runner's own version.
+      - name: Build FIPS binaries (Linux, AlmaLinux 8 container, glibc 2.31 floor)
         if: startsWith(matrix.os, 'ubuntu')
         shell: bash
+        env:
+          FIPS_SUFFIX: ${{ matrix.suffix }}
+          FIPS_TRIPLE: ${{ matrix.triple }}
         run: |
-          printf 'set(CMAKE_C_COMPILER clang)\nset(CMAKE_CXX_COMPILER clang++)\nset(CMAKE_ASM_COMPILER clang)\n' > "$RUNNER_TEMP/fips-clang.cmake"
-          t="${{ matrix.triple }}"
-          export "CMAKE_TOOLCHAIN_FILE_${t//-/_}=$RUNNER_TEMP/fips-clang.cmake"
-          cargo zigbuild --release --target ${{ matrix.triple }}.2.31 --workspace --features fips --target-dir target-fips
-          cargo zigbuild --release --target ${{ matrix.triple }}.2.31 -p it-ai-agent --bin it-ai --no-default-features --features fips --target-dir target-fips-headless
+          case "$FIPS_TRIPLE" in
+            x86_64-*) img=quay.io/pypa/manylinux_2_28_x86_64:2026.12.05-4@sha256:d325f4e0a9735c2dd2f37e20ebd5e3c062ad21de0f33cdb8b932d094662f0c05 ;;
+            aarch64-*) img=quay.io/pypa/manylinux_2_28_aarch64:2026.12.05-4@sha256:30c76996869faa6f490fd7f77ba3f67a87618addce04f32e7c5ce0e012777b46 ;;
+            *) echo "::error::no FIPS build image for $FIPS_TRIPLE"; exit 1 ;;
+          esac
+          cat > "$RUNNER_TEMP/fips-build.sh" <<'EOF'
+          set -euxo pipefail
+          dnf -y -q install dnf-plugins-core
+          dnf config-manager --set-enabled powertools
+          dnf -y -q install golang perl clang-devel libxcb-devel libX11-devel libXtst-devel dbus-devel \
+            wayland-devel libxkbcommon-devel alsa-lib-devel mesa-libgbm-devel libdrm-devel libglvnd-devel
+          curl -fsSLo /tmp/pipewire.tar.bz2 https://archive.ubuntu.com/ubuntu/pool/main/p/pipewire/pipewire_1.0.5.orig.tar.bz2
+          echo "d5e5f3d0b8460e5711c1571c500156fd61768ba55a062eaeb94356abdb955a56  /tmp/pipewire.tar.bz2" | sha256sum -c
+          tar xjf /tmp/pipewire.tar.bz2 -C /tmp
+          /opt/python/cp312-cp312/bin/pip install -q --root-user-action=ignore meson==1.12.1 ninja==1.13.2
+          export PATH="/opt/python/cp312-cp312/bin:$PATH"
+          meson setup /tmp/pipewire-build /tmp/pipewire-1.0.5 --prefix=/opt/pipewire --libdir=lib \
+            -Dauto_features=disabled -Dsession-managers=[] -Dexamples=disabled -Dtests=disabled
+          ninja -C /tmp/pipewire-build install
+          export PKG_CONFIG_PATH=/opt/pipewire/lib/pkgconfig
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION"
+          . "$HOME/.cargo/env"
+          gcc --version | sed -n 1p; go version; cmake --version | sed -n 1p; rustc --version; ldd --version | sed -n 1p
+          cargo build --release --workspace --features fips --target-dir /build/full
+          cargo build --release -p it-ai-agent --bin it-ai --no-default-features --features fips --target-dir /build/headless
           for b in it-ai itai it-ai-mcp; do
-            cp "target-fips/${{ matrix.triple }}/release/${b}" "out/${b}-${{ matrix.suffix }}-fips"
+            install -m 755 "/build/full/release/${b}" "out/${b}-${FIPS_SUFFIX}-fips"
           done
-          cp "target-fips-headless/${{ matrix.triple }}/release/it-ai" "out/it-ai-${{ matrix.suffix }}-headless-fips"
+          install -m 755 /build/headless/release/it-ai "out/it-ai-${FIPS_SUFFIX}-headless-fips"
+          chown "$HOST_IDS" out/*-fips
+          EOF
+          docker run --rm -e FIPS_SUFFIX -e RUST_VERSION="$(rustc --version | cut -d' ' -f2)" -e HOST_IDS="$(id -u):$(id -g)" \
+            -v "$PWD:/src" -v "$RUNNER_TEMP/fips-build.sh:/fips-build.sh:ro" -w /src "$img" bash /fips-build.sh
 
       # Each FIPS binary runs its startup gate (aws_lc_rs::try_fips_mode) before printing its
       # version, so `fips: true` here means the module loaded and passed its self-tests on this
@@ -228,10 +287,13 @@ jobs:
           name: it-ai-${{ matrix.suffix }}
           path: out/*
 
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+      - name: Upload to the draft release
         if: startsWith(github.ref, 'refs/tags/')
-        with:
-          files: out/*
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" out/* --clobber -R "$GITHUB_REPOSITORY"
 
   # Detached ML-DSA-65 (FIPS 204) signatures, docs/PQ-SIGNATURES.md part 1: from 3.24.0 the agent
   # self-replaces only with a binary whose <asset>.sig (ed25519, above) AND <asset>.mldsa65.sig both
@@ -291,15 +353,19 @@ jobs:
         with:
           name: mldsa65-signatures
           path: out/*
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        with:
-          files: out/*
+      - name: Upload to the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" out/* --clobber -R "$GITHUB_REPOSITORY"
 
   # A CycloneDX 1.5 SBOM for every released binary (EU CRA / NIST SSDF): `<asset>.cdx.json`,
   # from the lockfile and the asset's own target and features (default, headless, FIPS), so
   # each lists exactly the crates that binary's build resolves. cargo-cyclonedx reads
   # `cargo metadata` and compiles nothing, so one job covers every platform.
   sbom:
+    needs: release-draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -339,10 +405,13 @@ jobs:
         with:
           name: sbom
           path: out/*
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+      - name: Upload to the draft release
         if: startsWith(github.ref, 'refs/tags/')
-        with:
-          files: out/*
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" out/* --clobber -R "$GITHUB_REPOSITORY"
 
   # One SHA256SUMS covering every released binary (and SBOM), so installs can verify
   # integrity (the MCP install command checks this before chmod +x).
@@ -364,16 +433,37 @@ jobs:
           done
           sort -k2 -o SHA256SUMS SHA256SUMS
           cat SHA256SUMS
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        with:
-          files: SHA256SUMS
+      - name: Upload to the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" SHA256SUMS --clobber -R "$GITHUB_REPOSITORY"
+
+  # Publishes the draft (draft=false, latest) only when every job that uploads to it succeeded: the
+  # four builds, both signature sets, the SBOMs and SHA256SUMS. If any failed or was cancelled this
+  # job is skipped and the release stays a draft, invisible to releases/latest; fix it and re-run
+  # the failed jobs, and this job runs then.
+  publish:
+    needs: [build, sign-mldsa, sbom, checksums]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,url
 
   # IT-AI.app and IT-AI.dmg for macOS are built on Codemagic (codemagic.yaml), the way O-LINK's iPhone app is: the
   # Developer ID key and the Apple and GitHub credentials live there, never in this public repo. This starts that
-  # build for the tag once the release exists; Codemagic uploads IT-AI.dmg and IT-AI-macos.zip to it. Needs the
+  # build for the tag once the release is published (job publish); Codemagic uploads IT-AI.dmg and IT-AI-macos.zip to
+  # it with `gh release upload`, so they arrive some minutes after the rest, as before 3.24.1. Needs the
   # CODEMAGIC_TOKEN secret (Codemagic, Team settings, Codemagic API) and the CODEMAGIC_APP_ID repository variable.
   macos-app:
-    needs: checksums
+    needs: publish
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
