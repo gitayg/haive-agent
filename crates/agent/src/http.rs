@@ -456,6 +456,9 @@ fn privileged_path(path: &str) -> bool {
             | "/upload"
             | "/fetch-file"
             | "/file-status"
+            | "/xfer-start"
+            | "/xfer-part"
+            | "/xfer-status"
             | "/schedule/add"
             | "/schedule/del"
             | "/schedule/list"
@@ -577,6 +580,15 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Post, "/upload") => upload_ep(&mut req, cfg),
         (Method::Post, "/fetch-file") => fetch_file_ep(&mut req, cfg),
         (Method::Get, "/file-status") => file_status_ep(&url),
+        (Method::Post, "/xfer-start") => xfer_start_ep(&mut req, cfg),
+        (Method::Put, "/xfer-part") => {
+            let i = query_val(&url, "i").and_then(|v| v.parse().ok());
+            let (xfer, sha, enc) = (query_val(&url, "xfer"), query_val(&url, "sha256"), query_val(&url, "enc"));
+            let len = req.body_length();
+            let (v, code) = crate::xfer::put_part(&xfer.unwrap_or_default(), i, &sha.unwrap_or_default(), &enc.unwrap_or_default(), len, req.as_reader());
+            json_resp(&v, code)
+        }
+        (Method::Get, "/xfer-status") => json_resp(&crate::xfer::status(&query_val(&url, "xfer").unwrap_or_default()), 200),
         (Method::Post, "/jobs/start") => {
             if !cfg.exec_enabled {
                 json_resp(&serde_json::json!({"ok": false, "error": "remote exec disabled"}), 403)
@@ -1441,33 +1453,10 @@ fn fetch_file_ep(req: &mut Request, cfg: &Config) -> Resp {
         Ok(r) => r,
         Err((e, code)) => return json_resp(&serde_json::json!({"ok": false, "error": e}), code),
     };
-    // Resolve the destination directory through the SAME sandbox `/upload` uses,
-    // so a pushed file can't escape the share/allowed root.
-    let base = if dir.is_empty() {
-        if cfg.share.is_empty() {
-            std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default()
-        } else {
-            cfg.share.clone()
-        }
-    } else {
-        dir
+    let dest = match push_dest(cfg, dir, &name) {
+        Ok(d) => d.to_string_lossy().to_string(),
+        Err(e) => return json_resp(&serde_json::json!({"ok": false, "error": e}), 400),
     };
-    let dest_dir = match resolve_path(cfg, &base) {
-        Some(d) => d,
-        None => return json_resp(&serde_json::json!({"ok": false, "error": "bad destination"}), 400),
-    };
-    if let Err(e) = crate::fetchfile::dest_dir_ready(&dest_dir) {
-        return json_resp(&serde_json::json!({"ok": false, "error": e}), 400);
-    }
-    // Filename is always reduced to a basename — never let it carry separators.
-    let safe_name = std::path::Path::new(&name)
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
-    if safe_name.is_empty() {
-        return json_resp(&serde_json::json!({"ok": false, "error": "bad filename"}), 400);
-    }
-    let dest = dest_dir.join(&safe_name).to_string_lossy().to_string();
     fetch_jobs().lock().unwrap().insert(
         job.clone(),
         FetchStatus { done: false, ok: false, bytes: 0, path: dest.clone(), error: String::new() },
@@ -1485,6 +1474,47 @@ fn fetch_file_ep(req: &mut Request, cfg: &Config) -> Resp {
         }
     });
     json_resp(&serde_json::json!({"ok": true, "job": job, "status": "fetching", "dest": dest}), 200)
+}
+
+/// Where a pushed file named `name` lands in `dir`, for `/fetch-file` and `/xfer-start`.
+pub(crate) fn push_dest(cfg: &Config, dir: String, name: &str) -> Result<PathBuf, String> {
+    // Resolve the destination directory through the SAME sandbox `/upload` uses,
+    // so a pushed file can't escape the share/allowed root.
+    let base = if dir.is_empty() {
+        if cfg.share.is_empty() {
+            std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default()
+        } else {
+            cfg.share.clone()
+        }
+    } else {
+        dir
+    };
+    let dest_dir = resolve_path(cfg, &base).ok_or("bad destination")?;
+    crate::fetchfile::dest_dir_ready(&dest_dir)?;
+    // Filename is always reduced to a basename — never let it carry separators.
+    let safe_name = std::path::Path::new(name)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if safe_name.is_empty() {
+        return Err("bad filename".into());
+    }
+    Ok(dest_dir.join(&safe_name))
+}
+
+fn xfer_start_ep(req: &mut Request, cfg: &Config) -> Resp {
+    let mut b = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 1 << 20), &mut b);
+    let s = match crate::xfer::parse_start(&b) {
+        Ok(s) => s,
+        Err(e) => return json_resp(&serde_json::json!({"ok": false, "error": e}), 400),
+    };
+    let dest = match push_dest(cfg, s.dir.clone(), &s.name) {
+        Ok(d) => d,
+        Err(e) => return json_resp(&serde_json::json!({"ok": false, "error": e}), 400),
+    };
+    let (v, code) = crate::xfer::start(s, dest);
+    json_resp(&v, code)
 }
 
 fn file_status_ep(url: &str) -> Resp {

@@ -135,10 +135,12 @@ Each MCP tool's `readOnlyHint`/`destructiveHint` shows its default tier (destruc
 - `upload_file` is capped at **100 MB**. The hub buffers the whole body in RAM and the relay
   sends it as one message, so a larger file is rejected before sending, with a pointer
   to `push_file`. Don't retry a big upload that failed; switch to `push_file`.
-- `push_file` is **stage-and-pull**: the hub stages the bytes (owner-scoped, sha256-hashed,
-  1 h TTL) and the device pulls them with an integrity check. The tool polls up to 10 min.
-  Use it for anything large (installers, datasets). It reads the local file into memory
-  on the MCP host first.
+- `push_file` sends the file **in parts** (16 MiB each, agent 3.21.0+ and hub 3.38.0+). Same LAN:
+  the parts go straight to the device. Otherwise the hub passes each part on as it arrives,
+  holds at most 8, and deletes each once the device has it. Every part and the whole file are
+  sha256-checked; a dropped connection resends only the missing parts. No size limit and no
+  overall timeout (it fails after 3 min without progress). `compress: off` skips zstd. Older
+  agents or hubs get the previous stage-and-pull. Use it for anything large.
 - Never move files as base64 through `run_command`/`type_text`. It wedges the tunnel.
 - `download_file` writes on the machine running the MCP server, not the device.
 

@@ -22,8 +22,9 @@ mod policy;
 mod session;
 #[cfg(test)]
 mod testmcp;
+mod xfer;
 
-use approval::{text, with_note};
+use approval::text;
 use base64::Engine;
 use it_ai_direct::reply::{self, Reply, Wait};
 use it_ai_direct::{Controller, Op};
@@ -84,6 +85,9 @@ struct PushArgs {
     /// true = only ask the hub what this would do (tier, approval, devices); nothing runs
     #[serde(default)]
     dry_run: bool,
+    /// auto (default): zstd each part that shrinks by 10% or more, and stop trying when the first part does not; off: send the bytes as they are
+    #[serde(default)]
+    compress: xfer::Compress,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
 struct ClickArgs {
@@ -512,7 +516,7 @@ impl Srv {
         let size = std::fs::metadata(&a.local_path).map_err(err)?.len();
         if size > MAX_DIRECT_UPLOAD {
             return Ok(text(format!(
-                "[error] {} is {:.1} MB, over the {} MB direct-upload limit. Use push_file (stage-and-pull) instead — it streams to disk and handles multi-GB files: push_file(device, local_path, remote_dir).",
+                "[error] {} is {:.1} MB, over the {} MB direct-upload limit. Use push_file instead — chunked and resumable, with no size limit: push_file(device, local_path, remote_dir).",
                 a.local_path,
                 size as f64 / 1_048_576.0,
                 MAX_DIRECT_UPLOAD / 1_048_576
@@ -534,59 +538,9 @@ impl Srv {
         self.finish(r, &fmt).await
     }
 
-    #[tool(description = "Push a local file to the device via stage-and-pull: the hub stages the bytes and the device pulls them over HTTP with a sha256 integrity check. Robust for large files (won't wedge the relay tunnel like a base64-over-command hack would). Returns the saved remote path.")]
+    #[tool(description = "Push a local file of any size to the device. Chunked and resumable: the file goes in 16 MiB parts, each sha256-checked, straight to the device over the LAN when it is reachable there, otherwise through the hub, which passes each part on as it arrives (no size limit, and a dropped connection resends only the missing parts). The whole file's sha256 is checked before it replaces the destination. Returns the saved remote path, the route (lan or hub), duration and speed. Falls back to stage-and-pull on a hub or agent older than 3.38.0 / 3.21.0.")]
     async fn push_file(&self, Parameters(a): Parameters<PushArgs>) -> Result<CallToolResult, ErrorData> {
-        let target = self.resolve(&a.device).await.map_err(err)?;
-        let name = std::path::Path::new(&a.local_path)
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "push.bin".to_string());
-        let dir_q = a.remote_dir.as_deref().filter(|d| !d.is_empty()).map(|d| format!("&dir={}", urlencode(d))).unwrap_or_default();
-        if a.dry_run {
-            let extra = format!("target={}&name={}{dir_q}&dry_run=1", urlencode(&target), urlencode(&name));
-            let r = self.hub(self.client().post(self.m("push-file", &extra))).await?;
-            return self.finish(r, &reply::result_text).await;
-        }
-        let data = std::fs::read(&a.local_path).map_err(err)?;
-        // 1) Stage the bytes on the hub (owner-scoped, sha256-hashed, 1h TTL).
-        let r = self.hub(self.client().post(self.m("stage", "")).body(data)).await?;
-        let (staged, _) = match self.settled(r).await {
-            Ok(v) => v,
-            Err(done) => return Ok(done),
-        };
-        let token = staged["token"].as_str().unwrap_or("");
-        if token.is_empty() {
-            return Ok(text(format!("[error] stage failed: {}", staged["error"].as_str().unwrap_or("unknown"))));
-        }
-        // 2) Tell the device to pull it (out-of-band GET, not through the tunnel).
-        let extra = format!("target={}&token={}&name={}{dir_q}", urlencode(&target), urlencode(token), urlencode(&name));
-        let r = self.hub(self.client().post(self.m("push-file", &extra))).await?;
-        let (push, note) = match self.settled(r).await {
-            Ok(v) => v,
-            Err(done) => return Ok(done),
-        };
-        if !push["ok"].as_bool().unwrap_or(false) {
-            return Ok(text(format!("[error] {}", push["error"].as_str().unwrap_or("push failed"))));
-        }
-        let job = push["job"].as_str().unwrap_or("").to_string();
-        // 3) Poll the device's job status until the pull completes (~10 min cap).
-        let status_extra = format!("target={}&job={}&token={}", urlencode(&target), urlencode(&job), urlencode(token));
-        for _ in 0..300 {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            let st: Value = match self.client().get(self.m("file-status", &status_extra)).send().await {
-                Ok(r) => r.json().await.unwrap_or_else(|_| serde_json::json!({})),
-                Err(_) => continue,
-            };
-            if st["done"].as_bool().unwrap_or(false) {
-                let t = if st["success"].as_bool().unwrap_or(false) {
-                    format!("pushed {} bytes to {}", st["bytes"].as_u64().unwrap_or(0), st["path"].as_str().unwrap_or("device"))
-                } else {
-                    format!("[error] transfer failed: {}", st["error"].as_str().unwrap_or("unknown"))
-                };
-                return Ok(text(with_note(note, t)));
-            }
-        }
-        Ok(text("[error] transfer timed out after 10 minutes".to_string()))
+        xfer::push(self, a).await
     }
 
     #[tool(description = "Click at a position on the device's screen. x and y are fractions 0.0-1.0 from the top-left.")]
@@ -842,7 +796,7 @@ impl ServerHandler for Srv {
         let mut info = ServerInfo::default();
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.instructions = Some(
-            "Control IT-AI devices by hub name: list_devices, screenshot, run_command, click/type_text/press_key, download_file, upload_file, push_file (large-file stage-and-pull), fetch_url (the device downloads a published https file itself, sha256-checked — preferred for release assets and CI artifacts), list_dir/file_info/file_hash (read folders, path details and sha256 without a shell or an approval — prefer them over run_command for that), camera_snapshot, update_agent, dissolve_agent, job_start/job_logs/job_stop/job_list (background commands past run_command's ~65s limit). The hub tiers every action: read and change run, blocked is refused, and privileged waits for a human's approval in the IT-AI dashboard — a tool waits up to 60 s, then returns an approval id to check with approval_status; list_approvals shows what is waiting. Never route around a pending or blocked action. Change tools take dry_run=true to see the hub's verdict without running anything.".to_string(),
+            "Control IT-AI devices by hub name: list_devices, screenshot, run_command, click/type_text/press_key, download_file, upload_file, push_file (any size: chunked, resumable, LAN-direct when possible), fetch_url (the device downloads a published https file itself, sha256-checked — preferred for release assets and CI artifacts), list_dir/file_info/file_hash (read folders, path details and sha256 without a shell or an approval — prefer them over run_command for that), camera_snapshot, update_agent, dissolve_agent, job_start/job_logs/job_stop/job_list (background commands past run_command's ~65s limit). The hub tiers every action: read and change run, blocked is refused, and privileged waits for a human's approval in the IT-AI dashboard — a tool waits up to 60 s, then returns an approval id to check with approval_status; list_approvals shows what is waiting. Never route around a pending or blocked action. Change tools take dry_run=true to see the hub's verdict without running anything.".to_string(),
         );
         info
     }

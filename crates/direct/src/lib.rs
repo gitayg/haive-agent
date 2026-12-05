@@ -358,6 +358,7 @@ impl Controller {
         let mut rb = match op.method {
             Method::Get => client.get(url),
             Method::Post => client.post(url),
+            Method::Put => client.put(url),
         };
         // The capability rides a header, not the query string: the agent's
         // `authorized` gate reads `dtok` out of the URL, and a URL is the part of
@@ -367,6 +368,44 @@ impl Controller {
             rb = rb.basic_auth("admin", Some(p));
         }
         attach_body(rb.timeout(op.timeout), &op.body, None).send().await
+    }
+
+    /// Whether `target`'s calls go LAN-direct now (probing it if not known yet).
+    pub async fn is_direct(&self, target: &str) -> bool {
+        matches!(self.route(target).await, Route::Direct { .. })
+    }
+
+    /// Run `op` over the LAN only: no relay fallback. For a call whose relay
+    /// equivalent is a different request (a chunked transfer's parts), so the
+    /// caller decides what a failure means. Errors when the device has no direct
+    /// route, the hub grants no capability, or the direct attempt fails; a failed
+    /// attempt demotes the route, as `call_device` does.
+    pub async fn call_direct_only(&self, target: &str, op: Op) -> Result<reqwest::Response, String> {
+        let (base, dtok) = match self.route(target).await {
+            Route::Direct { base, dtok } => (base, dtok),
+            Route::Relay => return Err("no LAN-direct route to this device".to_string()),
+        };
+        let (name, arg) = it_ai_cap::op_for(&op.path, op.json_body()).ok_or_else(|| format!("no capability is defined for /{}", op.path))?;
+        let cap = self.mint_capability(target, name, &arg).await?.ok_or("the hub granted no LAN-direct capability")?;
+        let c = self.ca_client().await.ok_or("the hub CA is unavailable")?;
+        match self.send_direct(c, &base, &dtok, &op, &cap).await {
+            Ok(r) if r.status() == 401 || r.status() == 403 => {
+                self.routes.demote(target);
+                Err(format!("the agent refused the LAN-direct call (HTTP {})", r.status().as_u16()))
+            }
+            Ok(r) => Ok(r),
+            Err(e) => {
+                self.routes.demote(target);
+                Err(e.without_url().to_string())
+            }
+        }
+    }
+
+    /// Tests: route `target` directly to `base` (plain http) without a probe.
+    #[cfg(any(test, feature = "test-hub"))]
+    pub fn pin_direct(&self, target: &str, base: &str, dtok: &str) {
+        let _ = self.ca_client.set(reqwest::Client::new());
+        self.routes.put(target, Route::Direct { base: base.to_string(), dtok: dtok.to_string() });
     }
 
     /// Run `op` through the hub relay only, never LAN-direct.
@@ -443,6 +482,7 @@ impl Controller {
         let rb = match op.method {
             Method::Get => self.client.get(url),
             Method::Post => self.client.post(url),
+            Method::Put => self.client.put(url),
         };
         let inject = if op.target_in == TargetIn::JsonBody { Some(target) } else { None };
         let body = op.relay_body.as_ref().unwrap_or(&op.body);
@@ -481,6 +521,7 @@ fn attach_body(
             }
             rb.multipart(form)
         }
+        Body::Raw(bytes) => rb.header(reqwest::header::CONTENT_TYPE, "application/octet-stream").body(bytes.clone()),
     }
 }
 

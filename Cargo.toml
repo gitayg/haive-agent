@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = ["crates/agent", "crates/cap", "crates/cli", "crates/direct", "crates/mcp"]
-exclude = ["vendor/boringtun"]
+exclude = ["vendor/boringtun", "vendor/tiny_http"]
 
 [workspace.package]
-version = "3.20.0"
+version = "3.21.0"
 edition = "2021"
 license = "MIT"
 
@@ -13,3 +13,5 @@ license = "MIT"
 # then fails to create the device at all. Patched, it listens on IPv4 alone.
 [patch.crates-io]
 boringtun = { path = "vendor/boringtun" }
+# tiny_http 0.12.0 plus IT-AI patches for unread request bodies: see vendor/tiny_http/IT-AI-PATCH.md.
+tiny_http = { path = "vendor/tiny_http" }

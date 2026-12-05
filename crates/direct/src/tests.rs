@@ -198,3 +198,64 @@ async fn resolve_reuses_the_device_list_and_refetches_on_a_miss() {
     assert!(ctl.resolve("nope").await.unwrap_err().starts_with("no device matching 'nope'"));
     assert_eq!(hub.hits("/m/agents").len(), 3);
 }
+
+#[tokio::test]
+async fn direct_only_refuses_a_relay_device_and_never_relays() {
+    let hub = FakeHub::start(|_| testhub::text(404, "no"));
+    let e = ctl(&hub).call_direct_only("relay://r1", Op::put_bytes("xfer-part", vec![1, 2, 3])).await.unwrap_err();
+    assert_eq!(e, "no LAN-direct route to this device");
+    let paths: Vec<String> = hub.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(paths, vec!["/m/direct".to_string()], "only the route lookup, nothing relayed");
+}
+
+#[tokio::test]
+async fn direct_only_sends_the_raw_part_with_a_fresh_capability_each_call() {
+    let n = Arc::new(AtomicUsize::new(0));
+    let c = n.clone();
+    let hub = FakeHub::start(move |r| match r.path.as_str() {
+        "/m/capability" => testhub::json(200, json!({"ok": true, "cap": format!("CAP{}", c.fetch_add(1, Ordering::SeqCst))})),
+        "/xfer-part" => testhub::json(200, json!({"ok": true, "have_count": 1})),
+        _ => testhub::text(404, "no"),
+    });
+    let ctl = ctl(&hub);
+    ctl.pin_direct("relay://r1", &hub.url, "DT");
+    for _ in 0..2 {
+        let op = Op::put_bytes("xfer-part", vec![7; 5]).query("xfer", "xf_1").query("i", "0");
+        assert_eq!(ctl.call_direct_only("relay://r1", op).await.unwrap().status(), 200);
+    }
+    let caps = hub.hits("/m/capability");
+    assert_eq!(caps.len(), 2, "capabilities are single-use");
+    assert_eq!(caps[0].json(), json!({"target": "relay://r1", "op": "upload", "arg": ""}));
+    let parts = hub.hits("/xfer-part");
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].method, "PUT");
+    assert_eq!(parts[0].body, vec![7; 5]);
+    assert_eq!(parts[0].header("content-type"), Some("application/octet-stream"));
+    assert_eq!((parts[0].param("xfer").as_deref(), parts[0].param("dtok").as_deref()), (Some("xf_1"), Some("DT")));
+    assert_eq!((parts[0].header(it_ai_cap::HEADER), parts[1].header(it_ai_cap::HEADER)), (Some("CAP0"), Some("CAP1")));
+}
+
+#[tokio::test]
+async fn a_failed_direct_only_call_demotes_the_route() {
+    let hub = FakeHub::start(|r| match r.path.as_str() {
+        "/m/capability" => testhub::json(200, json!({"ok": true, "cap": "CAP"})),
+        "/xfer-part" => testhub::hang_up(),
+        _ => testhub::text(404, "no"),
+    });
+    let ctl = ctl(&hub);
+    ctl.pin_direct("relay://r1", &hub.url, "DT");
+    let e = ctl.call_direct_only("relay://r1", Op::put_bytes("xfer-part", vec![1])).await.unwrap_err();
+    assert!(!e.contains("DT"), "no dtok in the error: {e}");
+    let e = ctl.call_direct_only("relay://r1", Op::put_bytes("xfer-part", vec![1])).await.unwrap_err();
+    assert_eq!(e, "no LAN-direct route to this device");
+    assert_eq!(hub.hits("/xfer-part").len(), 1);
+    assert!(hub.hits("/m/xfer-part").is_empty(), "never relayed");
+}
+
+#[tokio::test]
+async fn a_put_relays_its_raw_body() {
+    let hub = FakeHub::start(|_| testhub::json(200, json!({"ok": true})));
+    ctl(&hub).call_relay("relay://r1", Op::put_bytes("thing", vec![9, 9])).await.unwrap();
+    let r = &hub.hits("/m/thing")[0];
+    assert_eq!((r.method.as_str(), r.body.clone(), r.param("target")), ("PUT", vec![9, 9], Some("relay://r1".to_string())));
+}

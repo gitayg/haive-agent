@@ -23,6 +23,7 @@ mod persistence;
 mod wakelock;
 mod workspace;
 mod fetchfile;
+mod firewall;
 mod freemem;
 mod presence;
 mod reap;
@@ -35,6 +36,7 @@ mod selfheal;
 mod updatecheck;
 mod updatelock;
 mod vpn;
+mod xfer;
 #[cfg(windows)]
 mod tray;
 mod schedule;
@@ -583,7 +585,7 @@ fn main() {
         // waiting for the next logon), then EXIT — the task owns the long-running
         // agent from here. Staying to also run in the foreground blocked the shell
         // and left two instances fighting over the tunnel.
-        persistence::install_service(&persist_args());
+        persistence::install_service(&persist_args(), port);
         println!("IT-AI installed as an elevated service — starts at logon, self-restarting, and started now. You can close this window.");
         return;
     }
@@ -688,6 +690,12 @@ fn main() {
             o.insert("autostart_token".into(), serde_json::json!(autostart_token));
         }
         direct_token = cred.direct_token().to_string();
+        // The hub cannot derive this token for a device enrolled with a personal
+        // token or holding a device secret, so it learns it, and our port, from the
+        // authenticated hello and hands them to this owner's controllers (/m/direct).
+        if let Some(o) = si.as_object_mut() {
+            o.insert("direct".into(), serde_json::json!({"token": direct_token, "port": port}));
+        }
         // LAN-direct authorization: the hub's capability public key. Without it
         // every privileged request arriving on the LAN listener is refused (the
         // controller then uses the relay, where the hub applies the same checks

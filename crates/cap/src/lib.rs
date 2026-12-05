@@ -134,8 +134,10 @@ pub fn op_for(path: &str, body: Option<&serde_json::Value>) -> Option<(&'static 
         "camera" | "camstream" => Some(("camera", String::new())),
         // `list` and `file-status` are reads of the same file surface `download`
         // covers, including the reachability probe the controller opens with.
-        "download" | "list" | "file-status" | "stat" | "hash" => Some(("download", String::new())),
-        "upload" | "fetch-file" => Some(("upload", String::new())),
+        "download" | "list" | "file-status" | "xfer-status" | "stat" | "hash" => Some(("download", String::new())),
+        // Chunked transfer (3.21.0): starting one and each part it carries write
+        // the same file surface `upload` covers.
+        "upload" | "fetch-file" | "xfer-start" | "xfer-part" => Some(("upload", String::new())),
         _ if p.starts_with("shell/") => Some(("shell", String::new())),
         _ => None,
     }

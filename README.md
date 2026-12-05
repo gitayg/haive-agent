@@ -444,6 +444,15 @@ which is why the win here is bandwidth (screen, files) rather than latency on ti
 
 Set `HIVE_LAN=0` on the agent to opt out and bind loopback only.
 
+On Windows, `--install` (from 3.21.0) also opens the agent's port in the firewall for the local
+network: it replaces any rule named `IT-AI LAN direct` with
+`netsh advfirewall firewall add rule name="IT-AI LAN direct" dir=in action=allow protocol=TCP localport=<port> remoteip=localsubnet profile=domain,private`,
+where `<port>` is the port the agent listens on (`SCREEN_PORT`, default 8765). The rule is scoped to
+the port, not the program (the installed exe name changes on every update), and to the domain and
+private profiles, so it stays closed on public Wi-Fi. Uninstalling (or dissolving) the agent deletes
+it. Without elevation netsh refuses; the agent logs one line and carries on, and the hub route still
+works. Linux and macOS get no firewall change.
+
 A **privileged** action (see below) is never sent LAN-direct: the hub answers the capability
 request with `cap: null`, because a 60 s grant would expire long before a human approves, and the
 controller sends the call over the relay, where the hub files the approval request.
@@ -626,6 +635,55 @@ everything matching an empty query. Accepting the Store source's terms sends the
 to Microsoft. Approvals and the hub's command-safety check still see the original command line; winget
 nested inside `cmd /c`, `powershell -Command` or a script is not rewritten.
 
+## LAN-direct token and port (3.21.0)
+
+Before 3.21.0 a LAN-direct call to a device enrolled with a personal token (`htok_…`) or holding a
+device secret was always refused with 401, because the hub derived the device's direct token from
+its own `RELAY_TOKEN` while the agent derived it from its own credential; controllers then used the
+relay without saying so. The agent now reports its token and listening port in its authenticated
+relay hello (`"direct": {"token", "port"}`), and the hub's `/m/direct` returns them. Proven in a
+Linux container: a 300 MB `push_file` went `via lan`, sha256 matched, nothing staged on the hub.
+
+## Patched tiny_http (3.21.0)
+
+The agent's HTTP server is tiny_http 0.12.0 with three IT-AI patches, vendored at
+`vendor/tiny_http` (see `vendor/tiny_http/IT-AI-PATCH.md`). Upstream allocated a buffer the size of
+an unread body's declared `Content-Length` when dropping it, so one request claiming a huge length
+aborted the agent ("memory allocation of N bytes failed") from anywhere that can reach its port. It
+now drains at most 1 MiB through a fixed buffer, and closes the connection rather than read the rest
+of an unread body (or an unread chunked body) as the next request.
+
+## Push a local file onto a device
+
+`push_file(device, local_path, remote_dir?, compress?)` sends a file of any size, in parts
+(`it-ai-mcp` 3.21.0 with hub 3.38.0 and agent 3.21.0; the wire contract is
+[`docs/CHUNKED-TRANSFER.md`](docs/CHUNKED-TRANSFER.md)).
+
+- The file is hashed in one streaming pass and then read one 16 MiB part at a time as each is
+  sent, so memory stays at a few parts whatever the file size. Each part carries the sha256 of
+  its bytes, and the device replaces the destination only when the whole file's sha256 matches.
+- On the same LAN (the device's route is LAN-direct, see above) the parts go straight to the
+  agent, 4 at a time, each with its own hub-signed capability: `POST /xfer-start`, then
+  `PUT /xfer-part?xfer=&i=&sha256=&enc=`, then `GET /xfer-status` until it is done. The bytes
+  never touch the hub. If any LAN call fails, the transfer carries on through the hub under the
+  same transfer id, and the device keeps the parts it already has.
+- Otherwise the parts go through the hub, 6 at a time: `POST /m/xfer/open`, then
+  `PUT /m/xfer/<id>/part/<i>`, then `GET /m/xfer/<id>/status`. The hub hands each part on to the
+  device as it arrives and keeps only a small window of them. A `429` is retried; after a network
+  error the tool opens the transfer again with its id and sends only the parts neither the
+  device nor the hub has.
+- `compress`: `auto` (default) sends a part as zstd when that makes it at least 10% smaller, and
+  stops trying for the rest of the file when the first part does not shrink; `off` sends the
+  bytes as they are.
+- There is no overall time limit: the tool fails only after 3 minutes in which no part landed
+  and the device made no progress. The answer gives the bytes, the saved path, the route (`lan`
+  or `hub`), the duration, MB/s, and how much zstd saved when it was used.
+- A hub or agent too old for chunked transfer (`/m/xfer/open` answers 404 or `legacy: true`)
+  gets the old stage-and-pull path, which reads the whole file into memory and waits up to
+  10 minutes. `dry_run: true` asks the hub about `push-file` and sends nothing.
+- The hub tiers it as `upload` (change); an approval, when policy asks for one, is waited for
+  the same way as for every other tool.
+
 ## Fetch a published file onto a device
 
 `fetch_url(device, url, sha256, dir?, name?)` (`it-ai-mcp` 3.16.0, needs hub 3.30.0) has the
@@ -665,6 +723,37 @@ machine or the hub.
   non-public addresses`, which also covers a public name that resolves to, or rebinds to, a LAN
   address. `push_file` does not set the flag: it pulls from the hub's own URL, which is
   `http://<hub LAN address>:<port>` when `HUB_PUBLIC_URL` is unset.
+
+## Chunked file receive (agent 3.21.0)
+
+From 3.21.0 the agent receives a pushed file in parts, so there is no file size limit, a dropped
+connection costs only the parts not yet confirmed, and on the same LAN the parts never touch the
+hub. The wire contract is [`docs/CHUNKED-TRANSFER.md`](docs/CHUNKED-TRANSFER.md). On the device:
+
+- `POST /xfer-start` names the transfer (`xfer`), file (`name`, `dir`, `size`, `sha256`) and its
+  parts (`part_size` up to 32 MiB, `parts`). The destination is resolved exactly as for
+  `/fetch-file`: the same sandbox, the folder must exist, the name is reduced to its basename
+  (`../x` lands as `x` in the folder; a `dir` outside the share is refused). Parts are written at
+  their offsets into `<name>.itai-part`, and `<name>.itai-xfer` records which parts are in, rewritten
+  after every part. Starting the same `xfer` and `sha256` again, even after an agent restart, keeps
+  the parts already written; the answer lists them in `have`.
+- With `pull` (the hub route) the agent pulls the parts from the hub itself, 4 at a time by
+  default: a `204` is asked again at once, a network error backs off from 1 s to 15 s, a `404`/`410`
+  (cancelled or expired) stops the transfer, and it gives up after 10 minutes without a new part.
+  Each part is acknowledged to the hub only after it is written to disk.
+- `PUT /xfer-part?xfer=&i=&sha256=&enc=identity|zstd` (the LAN route) carries one part as the raw
+  body, at most `part_size` + 1 MiB. An unknown `xfer` is 404, a part already received answers
+  `{"ok":true,"dup":true}`.
+- Every part, pulled or pushed, is decoded (zstd if marked) into one part-sized buffer and must
+  have exactly its expected length and sha256 before anything is written; a part that fails is
+  refused and the file is untouched.
+- When every part is in, the agent hashes the whole file: a match renames it over the destination
+  (an existing file is replaced, as with `/fetch-file`), a mismatch deletes both files and reports
+  `sha256 mismatch`.
+- `GET /xfer-status?xfer=` reports `done`, `success`, `bytes`, `parts`, `have_count`, the first 64
+  `missing` parts, `path` and `error`.
+- All three are privileged endpoints like `/fetch-file`; over the LAN they need a hub-signed
+  capability (`upload` for start and part, `download` for status).
 
 ## Background jobs
 

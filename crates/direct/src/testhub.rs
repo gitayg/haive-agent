@@ -82,6 +82,11 @@ pub fn bytes(status: u16, content_type: &'static str, b: &[u8]) -> Resp {
     Resp { status, content_type, body: b.to_vec() }
 }
 
+/// Close the connection without answering: a network error for the client.
+pub fn hang_up() -> Resp {
+    Resp { status: 0, content_type: "", body: Vec::new() }
+}
+
 pub struct FakeHub {
     pub url: String,
     log: Arc<Mutex<Vec<Req>>>,
@@ -102,6 +107,9 @@ impl FakeHub {
                     let Some(req) = read_request(&mut stream) else { return };
                     log.lock().unwrap().push(req.clone());
                     let r = handler(&req);
+                    if r.status == 0 {
+                        return;
+                    }
                     let head = format!(
                         "HTTP/1.1 {} X\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         r.status,

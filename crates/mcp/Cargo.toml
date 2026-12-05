@@ -18,6 +18,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 base64 = "0.22"
 anyhow = "1"
 it-ai-direct = { path = "../direct" }
+ruzstd = "0.9.1"
+sha2 = "0.10"
 
 [dev-dependencies]
 it-ai-direct = { path = "../direct", features = ["test-hub"] }

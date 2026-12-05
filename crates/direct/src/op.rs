@@ -17,6 +17,7 @@ use std::time::Duration;
 pub enum Method {
     Get,
     Post,
+    Put,
 }
 
 /// How the *relay* leg names the device. The direct leg never carries a target:
@@ -40,6 +41,8 @@ pub enum Body {
         bytes: Vec<u8>,
         fields: Vec<(String, String)>,
     },
+    /// `application/octet-stream`: a chunked transfer's part.
+    Raw(Vec<u8>),
 }
 
 #[derive(Clone)]
@@ -94,6 +97,10 @@ impl Op {
             path,
             Body::Multipart { file_name, bytes, fields: Vec::new() },
         )
+    }
+
+    pub fn put_bytes(path: &str, bytes: Vec<u8>) -> Self {
+        Self::new(Method::Put, path, Body::Raw(bytes))
     }
 
     pub fn query(mut self, key: &str, value: impl Into<String>) -> Self {

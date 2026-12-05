@@ -24,12 +24,16 @@ pub fn install(args: &[String], cli: bool) {
 /// or systemd system service (Linux). More robust than `install` (per-user Run
 /// key / LaunchAgent): survives reboots and restarts the agent if it dies.
 /// Requires elevation to create; run the enrollment command as admin/root.
-pub fn install_service(args: &[String]) {
+pub fn install_service(args: &[String], port: u16) {
     let svc_home = service_home();
     crate::prepare_persist_cred(&svc_home, true);
     let exe = env::current_exe().unwrap_or_default();
     #[cfg(windows)]
-    win_install_service(&exe, args);
+    {
+        win_install_service(&exe, args);
+        crate::firewall::allow_lan_direct(port);
+    }
+    let _ = port;
     #[cfg(target_os = "macos")]
     mac_install_service(&exe, args, &svc_home);
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -98,6 +102,7 @@ pub fn uninstall() {
     {
         win_uninstall();
         win_service_uninstall();
+        crate::firewall::remove_lan_direct();
     }
     #[cfg(target_os = "macos")]
     {
