@@ -11,6 +11,7 @@ use super::*;
 const FAST: Wait = Wait { max: Duration::from_millis(400), every: Duration::from_millis(20) };
 
 fn ctl(hub: &FakeHub) -> Controller {
+    install_crypto_provider();
     Controller::new(hub.url.clone(), "TOK".into(), "me@x.io".into(), reqwest::Client::new())
 }
 

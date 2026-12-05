@@ -35,6 +35,7 @@ mod relaycred;
 mod selfheal;
 mod updatecheck;
 mod updatelock;
+mod updatesig;
 mod vpn;
 mod xfer;
 #[cfg(windows)]
@@ -488,6 +489,7 @@ fn mics() -> Vec<String> {
 }
 
 fn main() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     if std::env::var_os(relaycred::ENV_RESTART).is_some() {
         SELF_RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
         std::env::remove_var(relaycred::ENV_RESTART);

@@ -21,14 +21,4 @@ ignore = [
   # xcb/wayland-scanner accept quick-xml >= 0.41.
   "RUSTSEC-2026-0194",
   "RUSTSEC-2026-0195",
-
-  # rustls 0.20.9 `complete_io` infinite loop, and the ring 0.16 AES panic it
-  # pulls in. Both arrive through tiny_http 0.12's `ssl-rustls` feature, and
-  # tiny_http 0.12 is the LATEST release — rustls 0.20 has no fixed version, so
-  # there is nothing to upgrade to. MITIGATED in agent 3.3.0 by binding that
-  # listener to 127.0.0.1 on relay-enrolled devices (see http::build_server), so
-  # the vulnerable stack is not reachable from the network. Drop this exception
-  # if tiny_http moves to rustls >= 0.23, or if we fork it.
-  "RUSTSEC-2024-0336",
-  "RUSTSEC-2025-0009",
 ]

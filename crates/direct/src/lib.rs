@@ -47,6 +47,13 @@ const DIRECT_CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 /// then stalls cannot hold the caller either.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Makes aws-lc-rs the process-wide rustls provider, so every reqwest client offers the
+/// hybrid post-quantum group X25519MLKEM768 first. reqwest is built without a provider
+/// of its own and panics ("No provider set") on a client built before this runs.
+pub fn install_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 #[derive(Deserialize, Clone)]
 pub struct AgentInfo {
     pub name: String,

@@ -26,14 +26,29 @@
 //! ## Wire contract
 //!
 //! ```text
-//! <base64url-nopad(payload_json)>.<base64url-nopad(ed25519_sig_64)>
+//! <base64url-nopad(payload_json)>.<base64url-nopad(signature)>
 //! ```
 //!
-//! The signature covers the exact `payload_json` bytes before encoding:
+//! The signature covers the exact `payload_json` bytes before encoding. Two
+//! payload versions exist; key order inside the JSON is not significant.
 //!
 //! ```json
 //! {"v":1,"dev":"hc-…","op":"exec","arg":"<sha256-hex>","iat":…,"exp":…,"nonce":"<32-hex>"}
+//! {"v":2,"alg":"ed25519","dev":"hc-…","op":"exec","arg":"<sha256-hex>","iat":…,"exp":…,"nonce":"<32-hex>"}
 //! ```
+//!
+//! - `v:1` carries no `alg` and always means ed25519 (64-byte signature). Every
+//!   agent accepts it, and it is what the hub mints by default.
+//! - `v:2` names its signature algorithm in `alg`, which is inside the signed
+//!   bytes. Agents ≤ 3.21.0 refuse v2, so the hub may only mint it once every
+//!   agent in the fleet verifies it.
+//!
+//! The verifier reads `v`/`alg` and then checks the signature with exactly that
+//! algorithm, using the key it holds *for that algorithm* — it never tries the
+//! algorithms it knows in turn, so a token cannot be accepted under an algorithm
+//! other than the one it declares and was signed with. An `alg` missing from
+//! [`ALGS`], or one the verifier holds no key for, is refused
+//! ([`CapError::UnsupportedAlg`]). Adding an algorithm is one entry in `ALGS`.
 
 use base64::Engine;
 use sha2::{Digest, Sha256};
@@ -51,6 +66,7 @@ const REPLAY_MAX: usize = 100_000;
 
 #[derive(Debug, Clone)]
 pub struct Payload {
+    pub alg: &'static str,
     pub dev: String,
     pub op: String,
     pub arg: String,
@@ -71,6 +87,7 @@ pub enum CapError {
     WrongArg,
     Replayed,
     CacheFull,
+    UnsupportedAlg,
 }
 
 impl CapError {
@@ -86,6 +103,7 @@ impl CapError {
             CapError::WrongArg => "capability issued for a different argument",
             CapError::Replayed => "capability already used",
             CapError::CacheFull => "capability replay cache full",
+            CapError::UnsupportedAlg => "capability signature algorithm not supported",
         }
     }
 }
@@ -143,13 +161,34 @@ pub fn op_for(path: &str, body: Option<&serde_json::Value>) -> Option<(&'static 
     }
 }
 
-/// Split a token, verify its ed25519 signature against `pubkey`, and check every
-/// field binds it to this request: the device, the operation, the argument hash
-/// and the validity window. `now` is unix seconds.
-///
-/// Signature first, then the fields: a forged token must not be able to produce a
-/// more specific error than "invalid signature", which would otherwise let an
-/// attacker probe what the agent expects.
+/// The ed25519 algorithm name, as `alg` carries it and as [`ALGS`] lists it.
+pub const ED25519: &str = "ed25519";
+
+/// One signature algorithm a capability may declare: its `alg` name and how to
+/// check a signature made with it.
+pub struct Alg {
+    pub name: &'static str,
+    verify: fn(key: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), CapError>,
+}
+
+/// The algorithms this verifier supports — the one table every token is
+/// dispatched through.
+pub const ALGS: &[Alg] = &[Alg { name: ED25519, verify: verify_ed25519 }];
+
+fn verify_ed25519(key: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), CapError> {
+    use ed25519_dalek::{Signature, VerifyingKey};
+
+    let sig: [u8; 64] = sig.try_into().map_err(|_| CapError::Malformed)?;
+    let key: [u8; 32] = key.try_into().map_err(|_| CapError::BadSignature)?;
+    let vk = VerifyingKey::from_bytes(&key).map_err(|_| CapError::BadSignature)?;
+    // `verify_strict` (not `verify`) — it rejects small-order / torsion-component
+    // public keys and signatures, the same hardening the update-signature check
+    // uses.
+    vk.verify_strict(msg, &Signature::from_bytes(&sig)).map_err(|_| CapError::BadSignature)
+}
+
+/// [`parse_and_verify_keys`] for a verifier that holds only the hub's ed25519
+/// key — every agent today.
 pub fn parse_and_verify(
     token: &str,
     pubkey: &[u8; 32],
@@ -158,28 +197,61 @@ pub fn parse_and_verify(
     arg: &str,
     now: u64,
 ) -> Result<Payload, CapError> {
-    use ed25519_dalek::{Signature, VerifyingKey};
+    parse_and_verify_keys(token, &[(ED25519, pubkey)], dev, op, arg, now)
+}
 
+/// Split a token, verify its signature with the algorithm it declares against
+/// the key `keys` holds for that algorithm (`(alg, public key)` pairs), and check
+/// every field binds it to this request: the device, the operation, the argument
+/// hash and the validity window. `now` is unix seconds.
+///
+/// Only the envelope (`v`, `alg`) is read before the signature is checked — it
+/// has to be, to know which check to run. Every other field is checked after: a
+/// forged token must not be able to produce a more specific error than "invalid
+/// signature", which would otherwise let an attacker probe what the agent expects.
+pub fn parse_and_verify_keys(
+    token: &str,
+    keys: &[(&str, &[u8])],
+    dev: &str,
+    op: &str,
+    arg: &str,
+    now: u64,
+) -> Result<Payload, CapError> {
+    verify_with(ALGS, token, keys, dev, op, arg, now)
+}
+
+fn declared_alg(v: &serde_json::Value) -> Result<&str, CapError> {
+    match v.get("v").and_then(|x| x.as_u64()) {
+        Some(1) if v.get("alg").is_none() => Ok(ED25519),
+        Some(2) => v.get("alg").and_then(|x| x.as_str()).ok_or(CapError::Malformed),
+        _ => Err(CapError::Malformed),
+    }
+}
+
+fn verify_with(
+    algs: &[Alg],
+    token: &str,
+    keys: &[(&str, &[u8])],
+    dev: &str,
+    op: &str,
+    arg: &str,
+    now: u64,
+) -> Result<Payload, CapError> {
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let (p64, s64) = token.split_once('.').ok_or(CapError::Malformed)?;
     let payload_bytes = b64.decode(p64).map_err(|_| CapError::Malformed)?;
-    let sig_bytes: [u8; 64] =
-        b64.decode(s64).map_err(|_| CapError::Malformed)?.try_into().map_err(|_| CapError::Malformed)?;
-
-    let vk = VerifyingKey::from_bytes(pubkey).map_err(|_| CapError::BadSignature)?;
-    // `verify_strict` (not `verify`) — it rejects small-order / torsion-component
-    // public keys and signatures, the same hardening the update-signature check
-    // uses.
-    vk.verify_strict(&payload_bytes, &Signature::from_bytes(&sig_bytes))
-        .map_err(|_| CapError::BadSignature)?;
+    let sig_bytes = b64.decode(s64).map_err(|_| CapError::Malformed)?;
 
     let v: serde_json::Value = serde_json::from_slice(&payload_bytes).map_err(|_| CapError::Malformed)?;
-    if v.get("v").and_then(|x| x.as_u64()) != Some(1) {
-        return Err(CapError::Malformed);
-    }
+    let declared = declared_alg(&v)?;
+    let alg = algs.iter().find(|a| a.name == declared).ok_or(CapError::UnsupportedAlg)?;
+    let (_, key) = keys.iter().find(|(name, _)| *name == alg.name).ok_or(CapError::UnsupportedAlg)?;
+    (alg.verify)(key, &payload_bytes, &sig_bytes)?;
+
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from).ok_or(CapError::Malformed);
     let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).ok_or(CapError::Malformed);
     let p = Payload {
+        alg: alg.name,
         dev: s("dev")?,
         op: s("op")?,
         arg: s("arg")?,

@@ -139,10 +139,10 @@ jobs:
 
       # Detached ed25519 signatures for the verified self-update path: the agent
       # only self-replaces with a binary whose <asset>.sig verifies against the
-      # public key pinned in crates/agent/src/http.rs (UPDATE_PUBKEY). The private
+      # public key pinned in crates/agent/src/updatesig.rs (UPDATE_KEYS). The private
       # half lives ONLY as the UPDATE_SIGNING_KEY repo secret. Fails the build if the
       # secret is missing — we never publish an unsigned release (agents would reject
-      # it anyway). Rotate the key: re-run scripts + update UPDATE_PUBKEY + secret.
+      # it anyway). Rotate the key: re-run scripts + update UPDATE_KEYS + secret.
       - name: Sign binaries (ed25519 detached)
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash

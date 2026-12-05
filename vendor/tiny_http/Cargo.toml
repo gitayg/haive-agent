@@ -47,13 +47,17 @@ version = "0.4.4"
 version = "0.10"
 optional = true
 
+# IT-AI patch: rustls 0.23 + aws-lc-rs (was 0.20 + rustls-pemfile 0.2); see IT-AI-PATCH.md.
 [dependencies.rustls]
-version = "0.20"
+version = "0.23.18"
+features = [
+    "aws_lc_rs",
+    "prefer-post-quantum",
+    "std",
+    "tls12",
+]
 optional = true
-
-[dependencies.rustls-pemfile]
-version = "0.2.1"
-optional = true
+default-features = false
 
 [dependencies.zeroize]
 version = "1"
@@ -74,6 +78,5 @@ ssl-openssl = [
 ]
 ssl-rustls = [
     "rustls",
-    "rustls-pemfile",
     "zeroize",
 ]

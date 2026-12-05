@@ -71,6 +71,7 @@ fn logs_stop_list_parse() {
 }
 
 fn ctl() -> Controller {
+    it_ai_direct::install_crypto_provider();
     Controller::new("https://hub.example/".into(), "TOK".into(), "me@x.io".into(), reqwest::Client::new())
 }
 

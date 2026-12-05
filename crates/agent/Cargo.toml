@@ -34,6 +34,8 @@ serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 base64 = "0.22"
 ureq = { version = "2", features = ["json"] }
+# The process-default TLS crypto provider: aws-lc-rs (README: Post-quantum TLS).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 # Relay redirect targets (relay_redirect.rs): resolve a Location against the
 # request URL and compare hosts. Already in the tree through ureq.
 url = "2"

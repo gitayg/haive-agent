@@ -43,7 +43,7 @@ Older agents get the old derived token on port 8765.
 - `xfer`: `xf_` + 32 lowercase hex. Minted by the hub on `open`, or by the MCP for a
   LAN transfer. The same id is used for every leg and for resume.
 - `k`: the pull key, 32 lowercase hex, minted by the hub, given only to the agent.
-  It authorizes the agent's GET and ack calls on `/files/xfer/...`. Compare in
+  It authorizes the agent's GET and ack calls on `/relay/xfer/...`. Compare in
   constant time.
 - Part `i` is 0-based. Part `i` covers bytes `[i*part_size, min(size,(i+1)*part_size))`.
   `parts = ceil(size / part_size)`; a 0-byte file has `parts = 0` and completes at
@@ -65,7 +65,7 @@ relayed call, and on the LAN a hub-signed capability. `crates/cap` `op_for` maps
 
 ```json
 {"xfer":"xf_…","name":"a.zip","dir":"","size":123,"part_size":16777216,"parts":1,
- "sha256":"…","pull":{"base":"https://hub/files/xfer/xf_…","key":"…","parallel":4}}
+ "sha256":"…","pull":{"base":"https://hub/relay/xfer/xf_…","key":"…","parallel":4}}
 ```
 
 `pull` is present on the hub route and absent on the LAN route.
@@ -135,7 +135,7 @@ binding as the `push_file` tool).
 - Otherwise validate (`part_size` ≤ 32 MiB, `parts == ceil(size/part_size)`), mint
   `xfer` (or adopt the caller's `xfer=` if not live: the LAN-to-hub switch) and `k`,
   and call the device `POST /xfer-start` with
-  `pull.base = <HUB_PUBLIC_URL or http://ip:port>/files/xfer/<xfer>`.
+  `pull.base = <HUB_PUBLIC_URL or http://ip:port>/relay/xfer/<xfer>`.
 - Device answers 404 (agent too old) → `{"ok":false,"legacy":true,"error":"device agent too old for chunked transfer"}`.
 - Answer `{"ok":true,"xfer":"…","window":8,"part_size":N,"have":[…device…],"held":[…hub…]}`.
 
@@ -146,18 +146,22 @@ Content-Length above the limit → reject before reading. Part already acked →
 {"ok":true,"dup":true}` without storing. Window full or disk cap reached → wait up
 to 25 s for an ack, then `429 {"ok":false,"retry":true}`. Answer `{"ok":true}`.
 
-### `GET /files/xfer/<xfer>/<i>?k=` (agent; the key is the only auth)
+### `GET /relay/xfer/<xfer>/<i>?k=` (agent; the key is the only auth)
 
 Held → stream the file with `Content-Length`, `X-Part-Sha256`, `X-Part-Encoding`.
 Not uploaded yet → long-poll 20 s, then `204`. Unknown, cancelled or expired → `410`.
 
-### `POST /files/xfer/<xfer>/<i>/ack?k=`
+### `POST /relay/xfer/<xfer>/<i>/ack?k=`
 
 Delete the part file, record it acked, wake any upload waiting on the window.
 
 ### `GET /m/xfer/<xfer>/status`
 
 `{"ok":true,"parts":N,"held":[…],"acked_count":N,"device":{…agent /xfer-status…}}`.
+
+Hub 3.38.1 moved the device's part pulls from `/files/xfer/` to `/relay/xfer/`, so the SSO bypass
+every relay hub already has for `/relay` covers them; they are still authenticated only by the pull
+key, never by the device token. The agent pulls from whatever `pull.base` the hub sends.
 
 ### `POST /m/xfer/<xfer>/cancel`
 

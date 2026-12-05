@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = ["crates/agent", "crates/cap", "crates/cli", "crates/direct", "crates/mcp"]
-exclude = ["vendor/boringtun", "vendor/tiny_http"]
+exclude = ["vendor/boringtun", "vendor/tiny_http", "vendor/ureq"]
 
 [workspace.package]
-version = "3.21.0"
+version = "3.22.0"
 edition = "2021"
 license = "MIT"
 
@@ -15,3 +15,6 @@ license = "MIT"
 boringtun = { path = "vendor/boringtun" }
 # tiny_http 0.12.0 plus IT-AI patches for unread request bodies: see vendor/tiny_http/IT-AI-PATCH.md.
 tiny_http = { path = "vendor/tiny_http" }
+# ureq 2.12.1 hardcodes the ring provider for every connection; patched to aws-lc-rs so the agent's
+# outbound TLS offers the hybrid post-quantum group X25519MLKEM768: see vendor/ureq/IT-AI-PATCH.md.
+ureq = { path = "vendor/ureq" }

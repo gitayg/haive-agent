@@ -469,6 +469,59 @@ then refuses the call.
 The token travels as `?mtok=` in the request URL, and transport errors quote that URL. `itai`
 and `it-ai-mcp` mask the value (`mtok=***`) in every error they print or return.
 
+## Signature algorithms (ready for post-quantum)
+
+Two things the agent trusts are signed: **capability tokens** (LAN-direct, above) and **self-update
+binaries** (see Updates). Both are ed25519 today, and both check signatures through one table of
+algorithms, so a post-quantum algorithm such as ML-DSA can be added as a contained change without
+breaking agents already in the field.
+
+**Capability tokens** (`crates/cap`). A token's payload is either version 1,
+`{"v":1,"dev",…}`, which always means ed25519 and is what the hub mints, or version 2,
+`{"v":2,"alg":"ed25519","dev",…}`, which names its algorithm inside the signed bytes. The agent
+reads `alg`, then checks the signature with exactly that algorithm and the key it holds for that
+algorithm. It never tries the algorithms it knows one after another, so a token cannot be accepted
+under an algorithm other than the one it declares. An `alg` the agent does not support, or holds no
+key for, is refused with `capability signature algorithm not supported`. Agents up to 3.21.0 accept
+only version 1, so the hub keeps minting version 1 (its `MINT_V2` switch is off) until every
+agent in the fleet verifies version 2.
+
+**Update signatures** (`crates/agent/src/updatesig.rs`). `UPDATE_KEYS` lists every release key as
+(algorithm, public key, signature suffix); today one entry, ed25519 at `<asset>.sig`. An update is
+installed only if the signature for **every** entry verifies, so a second algorithm adds a
+requirement rather than an alternative.
+
+### Adding ML-DSA later
+
+Update signatures:
+
+1. Add an ML-DSA verifier crate to `crates/agent/Cargo.toml`.
+2. Add one `UpdateKey` entry to `UPDATE_KEYS` (for example `alg: "ml-dsa-65"`, the pinned public
+   key, `suffix: ".mldsa.sig"`) with its verify function.
+3. CI (`.github/workflows/build.yml`, "Sign binaries"): add the private key as a new secret and one
+   signing line per asset that writes `$f.mldsa.sig` (the loop already skips `*.sig` inputs).
+4. In the same change, switch the two `verify_update_sig` calls in `crates/agent/src/discovery.rs`
+   to `updatesig::verify_update(&newb, |sfx| download_agent(&format!("{url}{sfx}")))`. They fetch
+   only `.sig` today, so once a second entry exists they refuse every auto-update until switched.
+5. Hub `Dockerfile`: also download `$a.mldsa.sig` next to `$a.sig`, so `/bin/` serves it.
+
+Older agents ignore the extra file. New agents refuse any release that lacks it, so every release
+from then on must carry both signatures.
+
+Capability tokens:
+
+1. Add an ML-DSA verifier crate to `crates/cap/Cargo.toml` and one `Alg` entry to `ALGS` in
+   `crates/cap/src/lib.rs`.
+2. The agent needs the hub's ML-DSA public key. Serve it from a **new** hub endpoint. Do not change
+   `/relay/cap-key`: agents up to 3.21.0 accept its answer only if it is exactly 64 characters
+   (`config::fetch_cap_key`). Then pass both keys to `it_ai_cap::parse_and_verify_keys` from
+   `http::capability_ok`.
+3. Hub: add an ML-DSA signing key next to `cap.key` and mint version-2 tokens with that `alg`. Turn
+   `MINT_V2` on only once every agent verifies version 2.
+4. Real post-quantum protection needs one more step: once every agent verifies ML-DSA, the agent
+   must stop accepting ed25519 tokens (v1 and `alg:"ed25519"`). While ed25519 is accepted, anyone
+   who can forge ed25519 can declare ed25519.
+
 ## Approvals, tiers and dry runs
 
 From hub 3.18.0 the hub sorts every `/m` action into a tier before anything reaches a device, and
@@ -646,12 +699,48 @@ Linux container: a 300 MB `push_file` went `via lan`, sha256 matched, nothing st
 
 ## Patched tiny_http (3.21.0)
 
-The agent's HTTP server is tiny_http 0.12.0 with three IT-AI patches, vendored at
+The agent's HTTP server is tiny_http 0.12.0 with IT-AI patches, vendored at
 `vendor/tiny_http` (see `vendor/tiny_http/IT-AI-PATCH.md`). Upstream allocated a buffer the size of
 an unread body's declared `Content-Length` when dropping it, so one request claiming a huge length
 aborted the agent ("memory allocation of N bytes failed") from anywhere that can reach its port. It
 now drains at most 1 MiB through a fixed buffer, and closes the connection rather than read the rest
-of an unread body (or an unread chunked body) as the next request.
+of an unread body (or an unread chunked body) as the next request. Its TLS backend now runs on
+rustls 0.23 instead of 0.20.9 (see Post-quantum TLS).
+
+## Post-quantum TLS
+
+**Hybrid now.** Every TLS connection the agent, `itai` and `it-ai-mcp` open (relay, file pulls,
+updates, the hub API, LAN-direct) uses rustls 0.23 with the aws-lc-rs provider. It offers the hybrid
+post-quantum key exchange X25519MLKEM768 first, with an X25519 share beside it: a server that
+supports the hybrid (the hub's public endpoint does) negotiates it, and a classical server gets
+X25519. The agent's LAN listener negotiates X25519MLKEM768 with a client that offers it and X25519
+with one that does not.
+
+- Agent: ureq 2.12.1 hardcodes the ring provider, which has no ML-KEM, and has no option to change
+  it. It is vendored at `vendor/ureq` with that one line patched (`vendor/ureq/IT-AI-PATCH.md`). The
+  LAN listener is the patched tiny_http above, on rustls 0.23 (0.20.9, with its unfixed
+  RUSTSEC-2024-0336, is gone from the build).
+- `itai`, `it-ai-mcp`: reqwest is built without a provider of its own
+  (`rustls-tls-webpki-roots-no-provider`), and `it_ai_direct::install_crypto_provider()` makes
+  aws-lc-rs the process default before the first client is built. A client built before that panics
+  ("No provider set") instead of quietly using ring.
+- ring stays in the build only for WireGuard (boringtun) and certificate generation (rcgen), not TLS.
+- Tests: `crates/agent/tests/pq_tls.rs` and `crates/direct/tests/pq_tls.rs` connect each client, and
+  the LAN listener, to a peer that offers only X25519MLKEM768 (and the listener also to a peer that
+  offers only X25519).
+
+**Not post-quantum.** Only the key exchange is. Certificates and signatures are classical: the
+agents' ECDSA leaf certificates and the hub CA, the hub's public certificate, ed25519 capability
+tokens and update signatures (see Signature algorithms). This protects recorded traffic against
+later decryption, not against forged signatures. A TLS 1.2-only server, or an agent or controller
+older than this change, still gets a classical exchange. The hub (3.39.0) makes the same change to
+its own outbound clients and its copy of tiny_http.
+
+**VPN exit.** WireGuard's handshake is Curve25519, which a quantum computer could break. Every VPN pass
+also carries a random 32-byte pre-shared key that WireGuard mixes into the session keys, and the agent
+refuses a peer without one (`vpn::validate`, both the kernel and the userspace backend apply it). The
+key reaches the device over the relay and the phone through the dashboard, both TLS links that now
+negotiate X25519MLKEM768, so a recorded VPN session cannot be decrypted later without that key.
 
 ## Push a local file onto a device
 

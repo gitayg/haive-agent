@@ -329,15 +329,12 @@ fn build_server(cfg: &Config) -> Result<Server, lanbind::BindError> {
     // `authorized`/`privileged_path` are unchanged and still apply to every LAN
     // request: reachability is not authentication, the per-device token is.
     //
-    // The tradeoff this re-opens: the listener is served by tiny_http 0.12's
-    // `ssl-rustls`, which pins rustls 0.20.9. That has NO fixed release
-    // (RUSTSEC-2024-0336: a peer can wedge `complete_io` in an infinite loop,
-    // burning a thread per connection) and tiny_http 0.12 is the latest version,
-    // so there is nothing to upgrade to. It is acceptable here only because this
-    // listener is a separate threadpool from the outbound relay client: an
-    // attacker who exhausts these 8 threads takes down the LAN shortcut, not the
-    // agent — controllers just fall back to the relay, which never touches this
-    // stack. Set HIVE_LAN=0 to opt back out and bind loopback-only.
+    // The listener is our vendored tiny_http (vendor/tiny_http, agent 3.22.0: rustls
+    // 0.23 with aws-lc-rs, hybrid X25519MLKEM768 key exchange; before it pinned
+    // rustls 0.20.9, RUSTSEC-2024-0336). It is a separate threadpool from the
+    // outbound relay client: an attacker who exhausts these 8 threads takes down the
+    // LAN shortcut, not the agent, and controllers fall back to the relay. Set
+    // HIVE_LAN=0 to opt back out and bind loopback-only.
     let lan_ok = cfg.direct_token.is_empty()
         || std::env::var("HIVE_LAN").map(|v| v != "0").unwrap_or(true);
     let host = if lan_ok { "0.0.0.0" } else { "127.0.0.1" };
@@ -697,14 +694,17 @@ fn update_ep(req: &mut Request) -> Resp {
     if crate::updatecheck::is_running_binary(&bytes) {
         return Response::from_string(format!("already running this build ({} bytes); nothing to do", bytes.len()));
     }
-    // Refuse to self-replace with an unsigned/forged binary: require a detached
-    // ed25519 signature (served as <url>.sig) that verifies against the pinned key.
-    let sig = match download_bytes(&format!("{url}.sig")) {
-        Some(s) if !s.is_empty() => s,
-        _ => return Response::from_string("update signature missing").with_status_code(400),
-    };
-    if !verify_update_sig(&bytes, &sig) {
-        return Response::from_string("update signature invalid").with_status_code(400);
+    // Refuse to self-replace with an unsigned/forged binary: require every
+    // detached signature in `updatesig::UPDATE_KEYS` (served as <url><suffix>) to
+    // verify against its pinned key.
+    match crate::updatesig::verify_update(&bytes, |suffix| download_bytes(&format!("{url}{suffix}"))) {
+        Ok(()) => {}
+        Err(crate::updatesig::SigError::Missing) => {
+            return Response::from_string("update signature missing").with_status_code(400)
+        }
+        Err(crate::updatesig::SigError::Invalid) => {
+            return Response::from_string("update signature invalid").with_status_code(400)
+        }
     }
     if !apply_update(slot, &bytes) {
         return Response::from_string("update failed").with_status_code(500);
@@ -888,31 +888,6 @@ pub(crate) fn download_bytes(url: &str) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-/// Ed25519 public key that release binaries are signed with (CI holds the private
-/// half as a repo secret and signs each asset, publishing `<asset>.sig`). A
-/// self-update is applied ONLY if a detached signature over the exact bytes
-/// verifies against this key — so a malicious/compromised hub, a MITM on a
-/// plaintext LAN `/bin/` fetch, or an unauthenticated `/update` caller cannot push
-/// a trojaned binary. This is the primary defense; transport (HTTPS) is secondary.
-const UPDATE_PUBKEY: [u8; 32] = [
-    0x00, 0x50, 0x77, 0x5c, 0x22, 0xeb, 0x07, 0xdc, 0x22, 0xd0, 0xb5, 0x29, 0xb5, 0xf6, 0x80, 0xde,
-    0x6e, 0x80, 0x07, 0xbf, 0x4d, 0x7e, 0x1b, 0xe5, 0xed, 0x37, 0xb6, 0x41, 0xf5, 0xfc, 0x5f, 0x92,
-];
-
-/// Verify a detached ed25519 signature (raw 64 bytes) over `bytes` against the
-/// pinned update key. Returns false on any malformed input — never panics.
-pub(crate) fn verify_update_sig(bytes: &[u8], sig: &[u8]) -> bool {
-    use ed25519_dalek::{Signature, VerifyingKey};
-    let vk = match VerifyingKey::from_bytes(&UPDATE_PUBKEY) {
-        Ok(k) => k,
-        Err(_) => return false,
-    };
-    let raw: [u8; 64] = match sig.try_into() {
-        Ok(s) => s,
-        Err(_) => return false,
-    };
-    vk.verify_strict(bytes, &Signature::from_bytes(&raw)).is_ok()
-}
 
 fn query_index(url: &str) -> u32 {
     url.split('?')

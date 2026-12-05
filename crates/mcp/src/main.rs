@@ -277,6 +277,7 @@ fn fleet_limits(max: Option<u32>, canary: Option<u32>) -> String {
 /// The hub client: `X-IT-AI-Client: mcp` on every request, so the hub attributes
 /// a shared-token call to an AI agent, plus `extra` (a tool call's MoorAI headers).
 fn build_client(extra: reqwest::header::HeaderMap) -> reqwest::Client {
+    it_ai_direct::install_crypto_provider();
     let mut headers = reply::client_headers("mcp");
     headers.extend(extra);
     let mut b = reqwest::Client::builder().default_headers(headers);
