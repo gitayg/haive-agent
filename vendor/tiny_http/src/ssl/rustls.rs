@@ -69,7 +69,8 @@ impl RustlsContext {
     // RUSTSEC-2024-0336), so the listener negotiates the hybrid post-quantum group
     // X25519MLKEM768 with a client that offers it and X25519 with one that does not.
     // PEM parsing moves from rustls-pemfile to rustls-pki-types; the key may be PKCS#8,
-    // PKCS#1 or SEC1.
+    // PKCS#1 or SEC1. The provider is it-ai-crypto's: in a FIPS build the FIPS provider, and
+    // the config is asserted `fips()`.
     pub(crate) fn from_pem(
         certificates: Vec<u8>,
         private_key: Zeroizing<Vec<u8>>,
@@ -87,11 +88,12 @@ impl RustlsContext {
         let private_key = PrivateKeyDer::from_pem_slice(&private_key)?;
 
         let tls_conf = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
+            it_ai_crypto::tls::provider(),
         ))
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_single_cert(certificate_chain, private_key)?;
+        it_ai_crypto::tls::assert_server(&tls_conf);
 
         Ok(Self(Arc::new(tls_conf)))
     }

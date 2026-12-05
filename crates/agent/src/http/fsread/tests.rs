@@ -11,6 +11,10 @@ fn scratch(tag: &str) -> PathBuf {
     d
 }
 
+/// A relay-enrolled agent with no share reaches any path (a standalone one only its home,
+/// `http/standalone_tests.rs`), so the tests on scratch paths outside home use one.
+const RELAY: &str = "dtok-fsread";
+
 fn cfg(share: &str, direct_token: &str) -> Config {
     Config {
         password: String::new(),
@@ -111,8 +115,8 @@ fn list_stops_at_the_cap_and_says_so() {
     let (entries, truncated) = list_dir(&d, 5);
     assert_eq!(entries.len(), 5);
     assert!(!truncated);
-    let port = serve(cfg("", ""));
-    let (code, v) = get_json(port, &format!("/list?path={}", enc(&d.to_string_lossy())));
+    let port = serve(cfg("", RELAY));
+    let (code, v) = get_json(port, &format!("/list?path={}&dtok={RELAY}", enc(&d.to_string_lossy())));
     assert_eq!(code, 200);
     assert_eq!(v["truncated"], false);
     assert_eq!(v["entries"].as_array().unwrap().len(), 5);
@@ -200,8 +204,8 @@ fn hash_of_a_file_over_64k_crosses_chunks_correctly() {
     let d = scratch("hash-big");
     let f = d.join("big.bin");
     std::fs::write(&f, (0..200_003u32).map(|i| (i % 251) as u8).collect::<Vec<u8>>()).unwrap();
-    let port = serve(cfg("", ""));
-    let (code, v) = get_json(port, &format!("/hash?path={}", enc(&f.to_string_lossy())));
+    let port = serve(cfg("", RELAY));
+    let (code, v) = get_json(port, &format!("/hash?path={}&dtok={RELAY}", enc(&f.to_string_lossy())));
     assert_eq!(code, 200);
     assert_eq!(v["ok"], true);
     assert_eq!(v["size"], 200_003);
@@ -214,9 +218,9 @@ fn hash_of_a_file_over_64k_crosses_chunks_correctly() {
 #[test]
 fn hash_of_a_dir_or_missing_path_is_404_not_a_file() {
     let d = scratch("hash-dir");
-    let port = serve(cfg("", ""));
+    let port = serve(cfg("", RELAY));
     for p in [d.clone(), d.join("missing")] {
-        let (code, v) = get_json(port, &format!("/hash?path={}", enc(&p.to_string_lossy())));
+        let (code, v) = get_json(port, &format!("/hash?path={}&dtok={RELAY}", enc(&p.to_string_lossy())));
         assert_eq!((code, v), (404, serde_json::json!({"ok": false, "error": "not a file"})), "{}", p.display());
     }
     let _ = std::fs::remove_dir_all(&d);
@@ -273,12 +277,12 @@ fn windows_drive_paths_and_backslashes_pass_through_untouched() {
     let w = "C:\\Program Files\\GitHub CLI\\gh.exe";
     assert_eq!(path_arg(&format!("/stat?path={}", enc(w))), w);
     assert_eq!(path_arg("/hash?path=C%3A%5CUsers%5Cme%5Ca%20b.txt&dtok=x"), "C:\\Users\\me\\a b.txt");
-    assert_eq!(resolve_path(&cfg("", ""), w).unwrap().to_string_lossy(), w);
-    assert!(resolve_path(&cfg("", ""), "C:\\Users\\..\\Windows").is_none());
+    assert_eq!(resolve_path(&cfg("", RELAY), w).unwrap().to_string_lossy(), w);
+    assert!(resolve_path(&cfg("", RELAY), "C:\\Users\\..\\Windows").is_none());
     #[cfg(not(windows))]
     {
-        let port = serve(cfg("", ""));
-        let (code, v) = get_json(port, &format!("/stat?path={}", enc(w)));
+        let port = serve(cfg("", RELAY));
+        let (code, v) = get_json(port, &format!("/stat?path={}&dtok={RELAY}", enc(w)));
         assert_eq!((code, v), (200, serde_json::json!({"ok": true, "path": w, "exists": false})));
     }
 }
@@ -286,13 +290,13 @@ fn windows_drive_paths_and_backslashes_pass_through_untouched() {
 #[cfg(windows)]
 #[test]
 fn windows_drive_paths_stat_and_hash() {
-    let port = serve(cfg("", ""));
-    let (code, v) = get_json(port, &format!("/stat?path={}", enc("C:\\Windows")));
+    let port = serve(cfg("", RELAY));
+    let (code, v) = get_json(port, &format!("/stat?path={}&dtok={RELAY}", enc("C:\\Windows")));
     assert_eq!((code, &v["kind"]), (200, &serde_json::json!("dir")));
     let d = scratch("win");
     std::fs::write(d.join("abc"), b"abc").unwrap();
     let p = format!("{}\\abc", d.to_string_lossy().trim_end_matches('\\'));
-    let (code, v) = get_json(port, &format!("/hash?path={}", enc(&p)));
+    let (code, v) = get_json(port, &format!("/hash?path={}&dtok={RELAY}", enc(&p)));
     assert_eq!((code, &v["sha256"]), (200, &serde_json::json!("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")));
     let _ = std::fs::remove_dir_all(&d);
 }

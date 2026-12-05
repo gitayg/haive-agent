@@ -21,8 +21,10 @@ use it_ai_direct::reply::{self, Wait};
 use it_ai_direct::{Controller, Op};
 use reqwest::Client;
 
+const VERSION: &str = if it_ai_crypto::FIPS { "2.5.0\nfips: true" } else { "2.5.0" };
+
 #[derive(Parser)]
-#[command(name = "itai", version = "2.5.0",
+#[command(name = "itai", version = VERSION,
     about = "Drive a IT-AI device from the Mac (resolved by hub name).")]
 struct Cli {
     /// hub URL
@@ -188,6 +190,7 @@ async fn cmd_put(ctl: &Controller, target: &str, local: &str, remote_dir: &Optio
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    it_ai_crypto::startup_gate();
     it_ai_direct::install_crypto_provider();
     let cli = Cli::parse();
     let ctl = Controller::new(cli.hub, cli.mtok, cli.owner, build_client(&cli.cafile))

@@ -37,7 +37,6 @@ use backend::Backend;
 use health::Userspace as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::process::Command;
@@ -64,21 +63,10 @@ pub const T_HELLO: u8 = 1; // device → relay: F0 01 | ts_ms u64 | idlen u8 | i
 pub const T_ACK: u8 = 2; //   relay → device: F0 02 | ts_ms u64 (echo)
 pub const T_DATA: u8 = 3; //  both ways:      F0 03 | fam u8 (4|6) | ip | port u16 | payload
 
-pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
-    let mut k = [0u8; 64];
-    if key.len() > 64 {
-        k[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let (mut ipad, mut opad) = ([0x36u8; 64], [0x5cu8; 64]);
-    for i in 0..64 {
-        ipad[i] ^= k[i];
-        opad[i] ^= k[i];
-    }
-    let inner = Sha256::new().chain_update(ipad).chain_update(msg).finalize();
-    Sha256::new().chain_update(opad).chain_update(inner).finalize().into()
-}
+pub use it_ai_crypto::hmac_sha256;
+
+/// Why a FIPS build has no exit (docs/FIPS-MODE.md): Curve25519, ChaCha20-Poly1305, BLAKE2s.
+pub const FIPS_REFUSAL: &str = "VPN exit is unavailable in a FIPS build (WireGuard's algorithms are not FIPS-approved)";
 
 pub fn encode_hello(ts_ms: u64, device: &str, secret: &[u8]) -> Vec<u8> {
     let id = &device.as_bytes()[..device.len().min(255)];
@@ -297,7 +285,7 @@ static DEVICE: OnceLock<String> = OnceLock::new();
 /// Called once at startup with this agent's relay id, which names it in HELLO.
 /// Re-applies the saved exit (if any) and starts the expiry ticker.
 pub fn start(device: String) {
-    if !cfg!(target_os = "linux") {
+    if !cfg!(target_os = "linux") || it_ai_crypto::FIPS {
         return;
     }
     let _ = DEVICE.set(device);
@@ -1095,7 +1083,7 @@ fn live_peers_status(live: &Live) -> Vec<Value> {
 }
 
 pub fn status() -> Value {
-    let supported = cfg!(target_os = "linux");
+    let supported = cfg!(target_os = "linux") && !it_ai_crypto::FIPS;
     let s = state().lock().unwrap_or_else(|e| e.into_inner());
     let enabled = s.desired.is_some();
     let live = wg();
@@ -1125,7 +1113,7 @@ pub fn status() -> Value {
         "relayConnected": relay_ok,
         "sessions": sessions,
         "peers": peers,
-        "error": s.last_error,
+        "error": if it_ai_crypto::FIPS { Some(FIPS_REFUSAL.to_string()) } else { s.last_error.clone() },
         "health": s.watch.health.name(),
         "restarts": s.watch.restarts,
         "last_failure": s.watch.last_failure.as_ref().map(|(at, reason)| json!({"at": at, "reason": reason})),
@@ -1133,6 +1121,9 @@ pub fn status() -> Value {
 }
 
 pub fn apply_ep(body: &str) -> (Value, u16) {
+    if it_ai_crypto::FIPS {
+        return (json!({"ok": false, "error": FIPS_REFUSAL}), 400);
+    }
     if !cfg!(target_os = "linux") {
         return (json!({"ok": false, "error": "the VPN exit is Linux-only"}), 400);
     }
@@ -1173,6 +1164,18 @@ pub fn disable_ep() -> (Value, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fips_build_refuses_the_exit() {
+        let (v, code) = apply_ep("not json");
+        if it_ai_crypto::FIPS {
+            assert_eq!((code, v["error"].as_str()), (400, Some(FIPS_REFUSAL)));
+            let st = status();
+            assert_eq!((st["supported"].as_bool(), st["up"].as_bool(), st["error"].as_str()), (Some(false), Some(false), Some(FIPS_REFUSAL)));
+        } else {
+            assert_ne!(v["error"].as_str(), Some(FIPS_REFUSAL));
+        }
+    }
 
     #[test]
     fn hmac_matches_rfc4231_case_2() {

@@ -18,6 +18,7 @@ mod http;
 mod instance;
 mod input;
 mod jobs;
+mod lanpass;
 mod logfile;
 mod persistence;
 mod wakelock;
@@ -64,9 +65,10 @@ use std::time::Duration;
 use clap::Parser;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const CLI_VERSION: &str = if it_ai_crypto::FIPS { concat!(env!("CARGO_PKG_VERSION"), "\nfips: true") } else { VERSION };
 
 #[derive(Parser)]
-#[command(name = "IT-AI", version = VERSION,
+#[command(name = "IT-AI", version = CLI_VERSION,
     about = "IT-AI agent — screen + control + shell over HTTPS on the LAN")]
 struct Args {
     /// the id shown by the Mac hub
@@ -196,13 +198,12 @@ fn relaunch_detached() -> bool {
 /// retained analysis) instead of piling up a new ghost per launch. DefaultHasher
 /// uses fixed keys, so this is stable across runs.
 pub(crate) fn agent_direct_token(relay_token: &str, relay_id: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
+    let mut h = it_ai_crypto::Sha256::new();
     h.update(relay_token.as_bytes());
     h.update(b":");
     h.update(relay_id.as_bytes());
     h.update(b":haive-direct");
-    format!("{:x}", h.finalize())
+    it_ai_crypto::hex(&h.finalize())
 }
 
 /// A stable, machine-UNIQUE identifier: the OS's own machine id where available
@@ -295,6 +296,14 @@ pub(crate) fn prepare_persist_cred(home: &std::path::Path, cli: bool) {
     }
 }
 
+/// `lanpass::resolve` for this start. Also called before a `--background` relaunch, so a
+/// password generated now is printed in the terminal that started the agent; the detached
+/// agent then reads it back without printing it.
+fn lan_password(args: &Args) -> String {
+    let given = args.password.clone().or_else(|| std::env::var("SCREEN_PW").ok());
+    lanpass::resolve(given, args.relay.is_some(), &lanpass::default_path(), &mut std::io::stdout())
+}
+
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
 }
@@ -333,7 +342,7 @@ fn collect_sysinfo() -> serde_json::Value {
         }
     }
     let (cameras, cameras_present, microphones) = media_devices();
-    serde_json::json!({
+    let mut info = serde_json::json!({
         "os": os,
         "arch": std::env::consts::ARCH,
         "platform": std::env::consts::OS,
@@ -349,7 +358,11 @@ fn collect_sysinfo() -> serde_json::Value {
         "cameras_present": cameras_present,
         "microphones": microphones,
         "screen": screen::capabilities(),
-    })
+    });
+    if it_ai_crypto::FIPS {
+        info["fips"] = serde_json::json!(true);
+    }
+    info
 }
 
 /// Live, per-cycle metrics (re-sampled on every re-registration): CPU load % and
@@ -489,7 +502,8 @@ fn mics() -> Vec<String> {
 }
 
 fn main() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    it_ai_crypto::startup_gate();
+    it_ai_crypto::tls::install_default();
     if std::env::var_os(relaycred::ENV_RESTART).is_some() {
         SELF_RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
         std::env::remove_var(relaycred::ENV_RESTART);
@@ -501,6 +515,9 @@ fn main() {
     // An app update (IT-AI.app) leaves the replaced bundle beside the new one.
     appbundle::cleanup_leftovers();
 
+    if args.background && !args.uninstall {
+        lan_password(&args);
+    }
     if args.background && relaunch_detached() {
         return;
     }
@@ -565,7 +582,7 @@ fn main() {
     // change on top for lid-close/hibernate coverage.
     wakelock::hold();
 
-    let password = args.password.clone().unwrap_or_else(|| env_or("SCREEN_PW", ""));
+    let password = lan_password(&args);
     let port: u16 = env_or("SCREEN_PORT", "8765").parse().unwrap_or(8765);
     let quality: u8 = env_or("SCREEN_QUALITY", "60").parse().unwrap_or(60);
     let max_width: u32 = env_or("SCREEN_MAXW", "1600").parse().unwrap_or(1600);

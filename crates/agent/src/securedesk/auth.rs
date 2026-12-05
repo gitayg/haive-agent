@@ -10,33 +10,13 @@
 // crosses the socket — a squatter on the port learns nothing it can replay.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 
 pub const KEY_LEN: usize = 32;
 /// Nonces are 16 random bytes, hex-encoded.
 pub const NONCE_HEX_LEN: usize = 32;
 
-pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
-    let mut k = [0u8; 64];
-    if key.len() > 64 {
-        k[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= k[i];
-        opad[i] ^= k[i];
-    }
-    let inner = Sha256::new().chain_update(ipad).chain_update(msg).finalize();
-    Sha256::new().chain_update(opad).chain_update(inner).finalize().into()
-}
-
-pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
+pub use it_ai_crypto::{hex, hmac_sha256};
 
 pub fn unhex(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
@@ -62,7 +42,7 @@ pub fn parse_key(s: &str) -> Option<[u8; KEY_LEN]> {
 }
 
 fn request_msg(method: &str, path: &str, nonce: &str, body: &[u8]) -> Vec<u8> {
-    format!("itai-sh-req\n{method}\n{path}\n{nonce}\n{}", hex(&Sha256::digest(body))).into_bytes()
+    format!("itai-sh-req\n{method}\n{path}\n{nonce}\n{}", it_ai_crypto::sha256_hex(body)).into_bytes()
 }
 
 pub fn request_tag(key: &[u8], method: &str, path: &str, nonce: &str, body: &[u8]) -> String {
@@ -112,54 +92,10 @@ impl NonceCache {
     }
 }
 
-/// N bytes from the OS CSPRNG. The crate has no `rand` dependency; vpn.rs reads
-/// /dev/urandom, so unix does the same, and Windows uses ProcessPrng (the RNG
-/// Rust's std itself uses), falling back to RtlGenRandom. Both are resolved from
-/// System32 only, never the DLL search path, because this runs as SYSTEM.
-pub fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
-    let mut b = [0u8; N];
-    fill_os(&mut b)?;
-    Ok(b)
-}
-
-#[cfg(unix)]
-fn fill_os(buf: &mut [u8]) -> Result<(), String> {
-    use std::io::Read;
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(buf))
-        .map_err(|e| format!("/dev/urandom: {e}"))
-}
-
-#[cfg(windows)]
-fn fill_os(buf: &mut [u8]) -> Result<(), String> {
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
-    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    unsafe {
-        let lib = LoadLibraryExW(wide("bcryptprimitives.dll").as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if !lib.is_null() {
-            if let Some(f) = GetProcAddress(lib, c"ProcessPrng".as_ptr().cast()) {
-                let prng: unsafe extern "system" fn(*mut u8, usize) -> i32 = std::mem::transmute(f);
-                if prng(buf.as_mut_ptr(), buf.len()) != 0 {
-                    return Ok(());
-                }
-            }
-        }
-        let lib = LoadLibraryExW(wide("advapi32.dll").as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if !lib.is_null() {
-            if let Some(f) = GetProcAddress(lib, c"SystemFunction036".as_ptr().cast()) {
-                let gen: unsafe extern "system" fn(*mut u8, u32) -> u8 = std::mem::transmute(f);
-                if gen(buf.as_mut_ptr(), buf.len() as u32) != 0 {
-                    return Ok(());
-                }
-            }
-        }
-    }
-    Err("no OS random number generator available".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use it_ai_crypto::random_bytes;
 
     // RFC 4231 test case 2.
     #[test]

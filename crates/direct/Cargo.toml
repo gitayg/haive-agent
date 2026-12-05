@@ -10,13 +10,16 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["sync", "time"] }
 it-ai-cap = { path = "../cap" }
-# The TLS crypto provider: aws-lc-rs, for the hybrid post-quantum key exchange (README: Post-quantum TLS).
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+# The TLS crypto provider: aws-lc-rs, for the hybrid post-quantum key exchange (README: Post-quantum TLS),
+# and the FIPS provider in a FIPS build (docs/FIPS-MODE.md).
+it-ai-crypto = { path = "../crypto" }
 
 [features]
 # A scripted stand-in for the hub, for the client crates' tests.
 test-hub = []
+fips = ["it-ai-crypto/fips", "it-ai-cap/fips"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }

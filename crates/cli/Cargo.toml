@@ -13,7 +13,11 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 serde_json = "1"
 clap = { version = "4", features = ["derive", "env"] }
 it-ai-direct = { path = "../direct" }
+it-ai-crypto = { path = "../crypto" }
 tokio = { version = "1", features = ["rt", "macros", "net", "time"] }
+
+[features]
+fips = ["it-ai-direct/fips", "it-ai-crypto/fips"]
 
 [dev-dependencies]
 it-ai-direct = { path = "../direct", features = ["test-hub"] }

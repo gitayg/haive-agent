@@ -14,6 +14,8 @@ use crate::input::Ev;
 
 mod fsread;
 mod lanbind;
+#[cfg(test)]
+mod standalone_tests;
 
 type Resp = Response<std::io::Cursor<Vec<u8>>>;
 
@@ -389,12 +391,8 @@ fn authorized(req: &Request, cfg: &Config) -> bool {
             }
         }
     }
-    // Open access ONLY for a pure-LAN agent that is neither relay-enrolled nor
-    // password-protected (local dev / self-serve). Any relay enrollment or a set
-    // password removes the open path.
-    if !relay_enrolled && cfg.password.is_empty() {
-        return true;
-    }
+    // No open access: a standalone agent (no relay enrollment) always has a password,
+    // given or generated (`lanpass`); one it could not get leaves it refusing all.
     if let Some(v) = header_value(req, "Authorization") {
         if let Some(b64) = v.strip_prefix("Basic ") {
             if let Ok(dec) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
@@ -640,6 +638,11 @@ fn update_ep(req: &mut Request) -> Resp {
     if !url.starts_with("https://") {
         return Response::from_string("update url must be https").with_status_code(400);
     }
+    // A FIPS agent installs only a FIPS build; a hub that does not know this agent is one
+    // would otherwise replace it with the default build.
+    if !crate::asset::update_keeps_fips(&url) {
+        return Response::from_string("a FIPS agent updates only to a -fips build").with_status_code(400);
+    }
     // One update at a time (see `updatelock`). Refuse rather than wait: this is the
     // HTTP thread, and the other update may be mid-download for minutes.
     let Some(slot) = crate::updatelock::try_begin() else {
@@ -668,8 +671,9 @@ fn update_ep(req: &mut Request) -> Resp {
         };
     }
     // A bare-binary Mac agent moves into the signed app instead (see `appbundle::migrate`);
-    // when it can't, it updates the binary as before.
-    if cfg!(target_os = "macos") {
+    // when it can't, it updates the binary as before. Not a FIPS one: IT-AI.app is the
+    // default build.
+    if cfg!(target_os = "macos") && !it_ai_crypto::FIPS {
         match crate::appbundle::migrate(&url) {
             Ok(crate::appbundle::Outcome::Installed(v)) => {
                 slot.hold_until_exit();
@@ -1367,20 +1371,9 @@ fn resolve_path(cfg: &Config, path: &str) -> Option<PathBuf> {
         }
         let root = expand_tilde(&cfg.share);
         let joined = std::path::Path::new(&root).join(path);
-        // Defense in depth: verify the canonical destination stays under the
-        // canonical share root (a write target may not exist yet, so fall back to
-        // canonicalizing its parent).
-        let root_c = std::fs::canonicalize(&root).ok()?;
-        let target_c = std::fs::canonicalize(&joined).ok().or_else(|| {
-            let parent = joined.parent()?;
-            let name = joined.file_name()?;
-            Some(std::fs::canonicalize(parent).ok()?.join(name))
-        })?;
-        if target_c.starts_with(&root_c) {
-            Some(joined)
-        } else {
-            None
-        }
+        confined(std::path::Path::new(&root), joined)
+    } else if cfg.direct_token.is_empty() {
+        in_home(crate::agenthome::get(), path)
     } else {
         // No share configured: file ops are an authenticated-admin capability of the
         // RMM (now gated by the LAN-auth fix in `authorized`), so the path is the
@@ -1390,6 +1383,40 @@ fn resolve_path(cfg: &Config, path: &str) -> Option<PathBuf> {
         }
         Some(PathBuf::from(expand_tilde(path)))
     }
+}
+
+/// `joined` if its canonical form stays under the canonical `root` (a write target
+/// may not exist yet, so its parent is canonicalized instead).
+fn confined(root: &std::path::Path, joined: PathBuf) -> Option<PathBuf> {
+    let root_c = std::fs::canonicalize(root).ok()?;
+    let target_c = std::fs::canonicalize(&joined).ok().or_else(|| {
+        let parent = joined.parent()?;
+        let name = joined.file_name()?;
+        Some(std::fs::canonicalize(parent).ok()?.join(name))
+    })?;
+    target_c.starts_with(&root_c).then_some(joined)
+}
+
+/// A standalone agent with no share: file endpoints reach only `home`. Relative and
+/// `~/` paths are taken from `home`; an absolute path is allowed when it resolves inside
+/// it, since the endpoints' own defaults and the clients name paths absolutely. `..`
+/// and a Windows-absolute form this OS does not read as absolute are refused.
+fn in_home(home: &std::path::Path, path: &str) -> Option<PathBuf> {
+    if path.contains("..") {
+        return None;
+    }
+    let p = std::path::Path::new(path);
+    let tilde = path.strip_prefix('~').filter(|r| r.is_empty() || r.starts_with(['/', '\\']));
+    let joined = if let Some(rest) = tilde {
+        home.join(rest.trim_start_matches(['/', '\\']))
+    } else if p.is_absolute() {
+        p.to_path_buf()
+    } else if path.starts_with(['/', '\\']) || path.chars().nth(1) == Some(':') {
+        return None;
+    } else {
+        home.join(path)
+    };
+    confined(home, joined)
 }
 
 fn expand_tilde(p: &str) -> String {
@@ -1759,7 +1786,7 @@ mod update_ep_tests {
         let mut req: tiny_http::Request = tiny_http::TestRequest::new()
             .with_method(tiny_http::Method::Post)
             .with_path("/update")
-            .with_body(r#"{"url":"https://127.0.0.1:1/it-ai"}"#)
+            .with_body(r#"{"url":"https://127.0.0.1:1/it-ai-fips"}"#)
             .into();
         let resp = update_ep(&mut req);
         drop(held);

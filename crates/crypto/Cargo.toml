@@ -1,0 +1,23 @@
+[package]
+name = "it-ai-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Every cryptographic call in the agent, `itai` and `it-ai-mcp` goes through this crate, so the FIPS
+# build (`--features fips`) swaps the implementation in one place: docs/FIPS-MODE.md.
+[features]
+fips = ["aws-lc-rs/fips", "rustls/fips"]
+
+[dependencies]
+aws-lc-rs = "1.19"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+sha2 = "0.10"
+ed25519-dalek = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+
+[dev-dependencies]
+# Checks awslc.rs's small-order list against the curve's own eight-torsion points.
+curve25519-dalek = "4"

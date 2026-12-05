@@ -18,9 +18,13 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 base64 = "0.22"
 anyhow = "1"
 it-ai-direct = { path = "../direct" }
+it-ai-crypto = { path = "../crypto" }
 ruzstd = "0.9.1"
-sha2 = "0.10"
+
+[features]
+fips = ["it-ai-direct/fips", "it-ai-crypto/fips"]
 
 [dev-dependencies]
+sha2 = "0.10"
 it-ai-direct = { path = "../direct", features = ["test-hub"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "time"] }

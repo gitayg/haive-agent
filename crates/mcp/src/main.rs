@@ -805,6 +805,14 @@ impl ServerHandler for Srv {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    it_ai_crypto::startup_gate();
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("it-ai-mcp {}", env!("CARGO_PKG_VERSION"));
+        if it_ai_crypto::FIPS {
+            println!("fips: true");
+        }
+        return Ok(());
+    }
     let service = Srv::new().serve((tokio::io::stdin(), tokio::io::stdout())).await?;
     service.waiting().await?;
     Ok(())

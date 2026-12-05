@@ -181,7 +181,7 @@ fn wide(s: &str) -> Vec<u16> {
 unsafe fn spawn(session: u32) -> Result<Live, String> {
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let port = free_port()?;
-    let key = auth::random_bytes::<KEY_LEN>()?;
+    let key = it_ai_crypto::random_bytes::<KEY_LEN>()?;
     let spec = HelperSpec {
         ppid: GetCurrentProcessId(),
         port,
@@ -266,7 +266,7 @@ fn agent() -> &'static ureq::Agent {
 /// failure or an answer that doesn't prove it came from our helper.
 fn request(port: u16, key: &[u8], method: &str, path: &str, body: &[u8], timeout: Duration) -> Result<(u16, String, Vec<u8>), String> {
     use std::io::Read;
-    let nonce = auth::hex(&auth::random_bytes::<16>()?);
+    let nonce = auth::hex(&it_ai_crypto::random_bytes::<16>()?);
     let tag = auth::request_tag(key, method, path, &nonce, body);
     let req = agent()
         .request(method, &format!("http://127.0.0.1:{port}{path}"))

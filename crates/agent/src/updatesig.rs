@@ -37,14 +37,7 @@ const ED25519_PUBKEY: [u8; 32] = [
 /// A detached ed25519 signature (raw 64 bytes). False on any malformed input —
 /// never panics.
 fn verify_ed25519(pubkey: &[u8], bytes: &[u8], sig: &[u8]) -> bool {
-    use ed25519_dalek::{Signature, VerifyingKey};
-    let Some(vk) = pubkey.try_into().ok().and_then(|k| VerifyingKey::from_bytes(k).ok()) else {
-        return false;
-    };
-    let Ok(raw) = <[u8; 64]>::try_from(sig) else {
-        return false;
-    };
-    vk.verify_strict(bytes, &Signature::from_bytes(&raw)).is_ok()
+    it_ai_crypto::ed25519_verify(pubkey, bytes, sig)
 }
 
 #[derive(Debug, PartialEq, Eq)]

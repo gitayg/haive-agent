@@ -63,6 +63,11 @@ default-features = false
 version = "1"
 optional = true
 
+# IT-AI patch: the TLS provider comes from it-ai-crypto (aws-lc-rs; the FIPS provider in a FIPS build).
+[dependencies.it-ai-crypto]
+path = "../../crates/crypto"
+optional = true
+
 [dev-dependencies.fdlimit]
 version = "0.1"
 
@@ -79,4 +84,5 @@ ssl-openssl = [
 ssl-rustls = [
     "rustls",
     "zeroize",
+    "dep:it-ai-crypto",
 ]

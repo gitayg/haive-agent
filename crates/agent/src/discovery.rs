@@ -150,7 +150,8 @@ pub fn auto_update_loop(primary: String, fallback_id: Option<String>, asset: Str
             let Some(slot) = crate::updatelock::try_begin() else { continue };
             let url = format!("http://{ip}:{port}/bin/{asset}");
             // A bare-binary Mac agent moves into the signed app first (see `appbundle::migrate`).
-            if cfg!(target_os = "macos") {
+            // Not a FIPS one: IT-AI.app is the default build.
+            if cfg!(target_os = "macos") && !it_ai_crypto::FIPS {
                 match crate::appbundle::migrate(&url) {
                     Ok(crate::appbundle::Outcome::Installed(_)) => {
                         slot.hold_until_exit();
@@ -204,7 +205,8 @@ pub fn auto_update_relay(base: String, asset: String) {
         let Some(slot) = crate::updatelock::try_begin() else { continue };
         let url = format!("{b}/bin/{asset}");
         // A bare-binary Mac agent moves into the signed app first (see `appbundle::migrate`).
-        if cfg!(target_os = "macos") {
+        // Not a FIPS one: IT-AI.app is the default build.
+        if cfg!(target_os = "macos") && !it_ai_crypto::FIPS {
             match crate::appbundle::migrate(&url) {
                 Ok(crate::appbundle::Outcome::Installed(_)) => {
                     slot.hold_until_exit();

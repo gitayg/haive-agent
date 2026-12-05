@@ -4,8 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+fips = ["it-ai-crypto/fips"]
+
 [dependencies]
 serde_json = "1"
-sha2 = "0.10"
 base64 = "0.22"
+it-ai-crypto = { path = "../crypto" }
+
+[dev-dependencies]
+# The tests sign their own tokens with ed25519-dalek, so a FIPS build verifies dalek's signatures.
 ed25519-dalek = "2"
+sha2 = "0.10"

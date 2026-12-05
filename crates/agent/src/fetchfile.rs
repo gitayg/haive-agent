@@ -148,13 +148,12 @@ pub(crate) fn open_with(url: &str, public: bool, lookup: Lookup) -> Result<ureq:
 /// `<dest>.part`, renamed over `dest` only when the hash matches; on any failure
 /// the part file is removed.
 pub fn fetch_to_file(url: &str, dest: &str, sha256: &str, public: bool) -> Result<u64, String> {
-    use sha2::{Digest, Sha256};
     let resp = open(url, public)?;
     let tmp = format!("{dest}.part");
     let mut file = std::fs::File::create(&tmp).map_err(|e| format!("create: {e}"))?;
     let copied = (|| {
         let mut reader = resp.into_reader();
-        let mut hasher = Sha256::new();
+        let mut hasher = it_ai_crypto::Sha256::new();
         let mut buf = [0u8; 65536];
         let mut total: u64 = 0;
         loop {
@@ -167,7 +166,7 @@ pub fn fetch_to_file(url: &str, dest: &str, sha256: &str, public: bool) -> Resul
             total += n as u64;
         }
         file.flush().map_err(|e| format!("write: {e}"))?;
-        Ok::<_, String>((total, format!("{:x}", hasher.finalize())))
+        Ok::<_, String>((total, it_ai_crypto::hex(&hasher.finalize())))
     })();
     drop(file);
     let res = copied.and_then(|(total, got)| {

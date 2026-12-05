@@ -121,13 +121,16 @@ pub fn default_tls_config() -> Arc<dyn TlsConnector> {
         // IT-AI patch: aws-lc-rs instead of *ring*, so every ureq connection offers the hybrid
         // post-quantum group X25519MLKEM768 first (and still falls back to X25519). Explicit
         // `builder_with_provider()`, never the process default, so no caller can end up on ring.
+        // The provider is it-ai-crypto's: in a FIPS build the FIPS provider, and the config is
+        // asserted `fips()`.
         let config = rustls::ClientConfig::builder_with_provider(
-            rustls::crypto::aws_lc_rs::default_provider().into(),
+            it_ai_crypto::tls::provider().into(),
         )
         .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
         .unwrap() // Safety: the *ring* default provider always configures ciphersuites compatible w/ both TLS 1.2 & TLS 1.3
         .with_root_certificates(root_certs())
         .with_no_client_auth();
+        it_ai_crypto::tls::assert_client(&config);
         Arc::new(Arc::new(config))
     });
     TLS_CONF.clone()

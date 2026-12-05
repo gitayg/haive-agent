@@ -14,10 +14,8 @@
 //! worst a lying hub can do by claiming "unchanged" is suppress an update. Anything
 //! that actually gets installed still passes the pinned-key signature check.
 
-use sha2::{Digest, Sha256};
-
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    it_ai_crypto::sha256_hex(bytes)
 }
 
 /// The hash published for `asset` in a `sha256sum`-format listing

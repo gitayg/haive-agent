@@ -51,7 +51,6 @@
 //! ([`CapError::UnsupportedAlg`]). Adding an algorithm is one entry in `ALGS`.
 
 use base64::Engine;
-use sha2::{Digest, Sha256};
 
 /// The request header a capability travels in.
 pub const HEADER: &str = "X-IT-AI-Capability";
@@ -113,9 +112,7 @@ impl CapError {
 /// case folding, no Unicode normalization, no JSON re-serialization. An operation
 /// with no meaningful argument hashes the empty string.
 pub fn arg_hash(arg: &str) -> String {
-    let mut h = Sha256::new();
-    h.update(arg.as_bytes());
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    it_ai_crypto::sha256_hex(arg.as_bytes())
 }
 
 /// Map an agent endpoint to the capability it requires: `(op, canonical arg)`.
@@ -176,15 +173,12 @@ pub struct Alg {
 pub const ALGS: &[Alg] = &[Alg { name: ED25519, verify: verify_ed25519 }];
 
 fn verify_ed25519(key: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), CapError> {
-    use ed25519_dalek::{Signature, VerifyingKey};
-
-    let sig: [u8; 64] = sig.try_into().map_err(|_| CapError::Malformed)?;
-    let key: [u8; 32] = key.try_into().map_err(|_| CapError::BadSignature)?;
-    let vk = VerifyingKey::from_bytes(&key).map_err(|_| CapError::BadSignature)?;
-    // `verify_strict` (not `verify`) — it rejects small-order / torsion-component
-    // public keys and signatures, the same hardening the update-signature check
-    // uses.
-    vk.verify_strict(msg, &Signature::from_bytes(&sig)).map_err(|_| CapError::BadSignature)
+    if sig.len() != 64 {
+        return Err(CapError::Malformed);
+    }
+    // `it_ai_crypto::ed25519_verify` rejects small-order public keys and signatures
+    // (ed25519-dalek's `verify_strict`), the same hardening the update-signature check uses.
+    if it_ai_crypto::ed25519_verify(key, msg, sig) { Ok(()) } else { Err(CapError::BadSignature) }
 }
 
 /// [`parse_and_verify_keys`] for a verifier that holds only the hub's ed25519

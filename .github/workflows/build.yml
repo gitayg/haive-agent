@@ -55,6 +55,7 @@ jobs:
           libpipewire-0.3-dev libclang-dev
           libasound2-dev
           libegl-dev libgl-dev libgles-dev libgbm-dev libdrm-dev
+          golang-go cmake clang
 
       - name: Install zig + cargo-zigbuild (Linux — link an older glibc)
         if: startsWith(matrix.os, 'ubuntu')
@@ -105,6 +106,57 @@ jobs:
             echo "::error::$bin links a screen-capture library (above); the headless build must not"
             exit 1
           fi
+
+      # The FIPS build (docs/FIPS-MODE.md, README "FIPS build"): every cryptographic call goes
+      # through the AWS-LC FIPS module (aws-lc-fips-sys, which needs Go and CMake: installed
+      # above), linked statically. Linux only: AWS-LC builds its FIPS module as a static library
+      # only on Linux ("Static FIPS build of AWS-LC is supported only on Linux"); on macOS and
+      # Windows it would be a shared library next to the binary, which these single-file assets,
+      # their signatures and the agent's self-update do not carry. Same triple and glibc floor as
+      # the default build; its own target dirs. Assets: <binary>-<suffix>-fips and
+      # it-ai-<suffix>-headless-fips, signed, attested and checksummed by the steps below.
+      # The module itself is compiled by clang, not zig cc: AWS-LC compiles bcm.c with `-S` into
+      # the object path and delocates that assembly, and zig cc does not write it there
+      # ("ar: error: CMakeFiles/bcm_c_generated_asm.dir/bcm.c.o: No such file or directory").
+      # A CMake toolchain file for the target replaces the one cargo-zigbuild would set; zig still
+      # links everything against glibc 2.31 (checked below).
+      - name: Build FIPS binaries (Linux, glibc 2.31 floor)
+        if: startsWith(matrix.os, 'ubuntu')
+        shell: bash
+        run: |
+          printf 'set(CMAKE_C_COMPILER clang)\nset(CMAKE_CXX_COMPILER clang++)\nset(CMAKE_ASM_COMPILER clang)\n' > "$RUNNER_TEMP/fips-clang.cmake"
+          t="${{ matrix.triple }}"
+          export "CMAKE_TOOLCHAIN_FILE_${t//-/_}=$RUNNER_TEMP/fips-clang.cmake"
+          cargo zigbuild --release --target ${{ matrix.triple }}.2.31 --workspace --features fips --target-dir target-fips
+          cargo zigbuild --release --target ${{ matrix.triple }}.2.31 -p it-ai-agent --bin it-ai --no-default-features --features fips --target-dir target-fips-headless
+          for b in it-ai itai it-ai-mcp; do
+            cp "target-fips/${{ matrix.triple }}/release/${b}" "out/${b}-${{ matrix.suffix }}-fips"
+          done
+          cp "target-fips-headless/${{ matrix.triple }}/release/it-ai" "out/it-ai-${{ matrix.suffix }}-headless-fips"
+
+      # Each FIPS binary runs its startup gate (aws_lc_rs::try_fips_mode) before printing its
+      # version, so `fips: true` here means the module loaded and passed its self-tests on this
+      # runner. And the module is inside the binary, not a shared library it would load, and the
+      # binary needs no glibc newer than 2.31.
+      - name: Check the FIPS binaries start in FIPS mode
+        if: startsWith(matrix.os, 'ubuntu')
+        shell: bash
+        run: |
+          for b in out/*-fips; do
+            v="$("$b" --version)"
+            echo "$b: $v"
+            echo "$v" | grep -qx 'fips: true' || { echo "::error::$b did not report fips: true"; exit 1; }
+            if readelf -d "$b" | grep NEEDED | grep -i aws_lc; then
+              echo "::error::$b loads AWS-LC as a shared library; the FIPS module must be linked in"
+              exit 1
+            fi
+            glibc="$(objdump -T "$b" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -1)"
+            echo "$b: newest glibc symbol $glibc"
+            if [ "$(printf '%s\n2.31\n' "$glibc" | sort -V | tail -1)" != 2.31 ]; then
+              echo "::error::$b needs glibc $glibc, above the 2.31 floor"
+              exit 1
+            fi
+          done
 
       # A .deb so `apt install ./it-ai-linux.deb` pulls the agent's runtime libs
       # automatically (the screen-capture stack: libgbm/libwayland/libpipewire/
@@ -181,10 +233,59 @@ jobs:
         with:
           files: out/*
 
-  # One SHA256SUMS covering every released binary, so installs can verify
+  # A CycloneDX 1.5 SBOM for every released binary (EU CRA / NIST SSDF): `<asset>.cdx.json`,
+  # from the lockfile and the asset's own target and features (default, headless, FIPS), so
+  # each lists exactly the crates that binary's build resolves. cargo-cyclonedx reads
+  # `cargo metadata` and compiles nothing, so one job covers every platform.
+  sbom:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - name: Install cargo-cyclonedx
+        run: cargo install --locked cargo-cyclonedx --version 0.5.10
+      - name: Generate SBOMs
+        shell: bash
+        run: |
+          mkdir out
+          # sbom <triple> <asset suffix> <name tag> <cargo flags...>; tag is "", -headless or -fips.
+          sbom() {
+            local triple="$1" suffix="$2" tag="$3"; shift 3
+            cargo cyclonedx --describe binaries --format json --spec-version 1.5 --target "$triple" "$@" -q
+            for b in it-ai itai it-ai-mcp; do
+              f="$(find crates -name "${b}_bin.cdx.json")"
+              ext=""; [ "$suffix" = windows ] && ext=".exe"
+              case "$tag" in *headless*) [ "$b" = it-ai ] || { rm -f "$f"; continue; };; esac
+              mv "$f" "out/${b}-${suffix}${tag}${ext}.cdx.json"
+            done
+          }
+          sbom x86_64-pc-windows-msvc windows ""
+          sbom aarch64-apple-darwin macos ""
+          for t in x86_64-unknown-linux-gnu:linux aarch64-unknown-linux-gnu:linux-arm64; do
+            sbom "${t%%:*}" "${t##*:}" ""
+            sbom "${t%%:*}" "${t##*:}" -headless --no-default-features
+            sbom "${t%%:*}" "${t##*:}" -fips --features fips
+            sbom "${t%%:*}" "${t##*:}" -headless-fips --no-default-features --features fips
+          done
+          ls -l out
+      - name: Attest SBOM provenance
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: out/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sbom
+          path: out/*
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: out/*
+
+  # One SHA256SUMS covering every released binary (and SBOM), so installs can verify
   # integrity (the MCP install command checks this before chmod +x).
   checksums:
-    needs: build
+    needs: [build, sbom]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:

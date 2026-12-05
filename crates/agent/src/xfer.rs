@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
+use it_ai_crypto::Sha256;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::fetchfile::valid_sha256;
 
@@ -146,7 +146,7 @@ pub fn decode_part(src: impl Read, enc: &str, expect: u64, sha: &str) -> Result<
     if (buf.len() as u64) < expect {
         return Err(format!("part decodes to {} bytes, expected {expect}", buf.len()));
     }
-    if hex(Sha256::digest(&buf)) != sha {
+    if it_ai_crypto::sha256_hex(&buf) != sha {
         return Err("part sha256 mismatch".into());
     }
     Ok(buf)

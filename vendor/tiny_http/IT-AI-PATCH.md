@@ -17,7 +17,9 @@ Upstream 0.12.0 as published, with four changes, each marked `IT-AI patch` in th
    (`builder_with_provider`), so the process default does not matter. `rustls-pemfile` is
    dropped; PEM is parsed with rustls-pki-types, so the key may be PKCS#8, PKCS#1 or SEC1
    (upstream: PKCS#8 or PKCS#1, and it panicked on a malformed key instead of returning an
-   error). Same public API (`Server::https`, `SslConfig`).
+   error). Same public API (`Server::https`, `SslConfig`). The provider comes from the workspace
+   crate `it-ai-crypto` (`it_ai_crypto::tls::provider()`, an optional path dependency enabled by
+   `ssl-rustls`): the FIPS provider in a FIPS build, where the config is also asserted `fips()`.
 
 Tests: `tests/itai-unread-body.rs` and two unit tests in `equal_reader.rs`; each was seen
 failing on the unpatched crate (or with its patch line disabled). Patch 4 is tested from the

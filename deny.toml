@@ -21,4 +21,19 @@ ignore = [
   # xcb/wayland-scanner accept quick-xml >= 0.41.
   "RUSTSEC-2026-0194",
   "RUSTSEC-2026-0195",
+  # curve25519-dalek 4.1.3: wrong scalar multiplication in the AVX-512 IFMA backend.
+  # That backend is compiled only by a NIGHTLY rustc (`cfg(nightly)` from its
+  # build.rs, src/backend/mod.rs `get_selected_backend`); every build here (CI,
+  # releases) is stable, which uses the serial/AVX2 backends the advisory says are
+  # fine. The fix is 5.1.0, which x25519-dalek 2 and ed25519-dalek 2 do not accept.
+  # Revisit when they move to curve25519-dalek 5, or if anything builds on nightly.
+  "RUSTSEC-2026-0620",
+  # rmcp 2.2.0 (it-ai-mcp): SSRF in the OAuth client (RUSTSEC-2026-0457) and
+  # unbounded bodies in the Streamable HTTP clients (RUSTSEC-2026-0462). Both are
+  # in client code behind rmcp's `auth` and `transport-streamable-http-client-*`
+  # features; it-ai-mcp enables only `server`, `macros`, `transport-io` (stdio
+  # server), so neither is compiled (`cargo tree -i rmcp -e features`). The fixes
+  # are rmcp 3.7 / 3.9, a major-version migration of it-ai-mcp. Revisit with it.
+  "RUSTSEC-2026-0457",
+  "RUSTSEC-2026-0462",
 ]

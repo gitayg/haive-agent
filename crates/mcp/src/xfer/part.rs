@@ -8,8 +8,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
+use it_ai_crypto::Sha256;
 use ruzstd::encoding::{compress_to_vec, CompressionLevel};
-use sha2::{Digest, Sha256};
 
 /// Read size of the whole-file hash pass.
 const HASH_CHUNK: usize = 1 << 20;
@@ -82,7 +82,7 @@ pub fn shrunk(raw: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub fn encode(raw: Vec<u8>, zstd: bool) -> Encoded {
-    let sha256 = hex(&Sha256::digest(&raw));
+    let sha256 = it_ai_crypto::sha256_hex(&raw);
     let raw_len = raw.len() as u64;
     match zstd.then(|| shrunk(&raw)).flatten() {
         Some(z) => Encoded { sha256, enc: "zstd", body: z, raw_len },

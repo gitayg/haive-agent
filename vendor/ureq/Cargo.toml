@@ -166,6 +166,11 @@ features = [
 optional = true
 default-features = false
 
+# IT-AI patch: the TLS provider comes from it-ai-crypto (aws-lc-rs; the FIPS provider in a FIPS build).
+[dependencies.it-ai-crypto]
+path = "../../crates/crypto"
+optional = true
+
 [dependencies.rustls-native-certs]
 version = "0.7"
 optional = true
@@ -240,4 +245,5 @@ tls = [
     "dep:webpki-roots",
     "dep:rustls",
     "dep:rustls-pki-types",
+    "dep:it-ai-crypto",
 ]

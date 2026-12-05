@@ -10,17 +10,24 @@ use std::net::TcpListener;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-use rustls::crypto::{aws_lc_rs, CryptoProvider};
+use rustls::crypto::{aws_lc_rs, CryptoProvider, SupportedKxGroup};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
 /// One connection, X25519MLKEM768 only. Answers `200 ok` when the handshake completes and
 /// sends the group it negotiated (None when the client offered nothing it accepts).
 fn pq_only_server() -> (u16, String, mpsc::Receiver<Option<String>>) {
+    server_offering(aws_lc_rs::kx_group::X25519MLKEM768)
+}
+
+const FIPS: bool = cfg!(feature = "fips");
+
+/// [`pq_only_server`] for any one group.
+fn server_offering(group: &'static dyn SupportedKxGroup) -> (u16, String, mpsc::Receiver<Option<String>>) {
     let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     let cert = CertificateDer::from(ck.cert.der().to_vec());
     let key = PrivateKeyDer::from_pem_slice(ck.key_pair.serialize_pem().as_bytes()).unwrap();
-    let provider = CryptoProvider { kx_groups: vec![aws_lc_rs::kx_group::X25519MLKEM768], ..aws_lc_rs::default_provider() };
+    let provider = CryptoProvider { kx_groups: vec![group], ..aws_lc_rs::default_provider() };
     let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -79,4 +86,39 @@ async fn the_hub_client_negotiates_x25519mlkem768() {
     let err = reqwest::Client::builder().build().unwrap().get(format!("https://localhost:{port}/")).send().await.unwrap_err();
     assert_eq!(negotiated(group).as_deref(), Some("X25519MLKEM768"), "{err:?}");
     assert!(format!("{err:?}").contains("UnknownIssuer"), "{err:?}");
+}
+
+/// The FIPS hub client (`--features fips`) offers SECP256R1MLKEM768 first; the default one
+/// does not offer it at all.
+#[tokio::test]
+async fn the_hub_client_negotiates_secp256r1mlkem768_in_a_fips_build() {
+    it_ai_direct::install_crypto_provider();
+    let (port, _, group) = server_offering(aws_lc_rs::kx_group::SECP256R1MLKEM768);
+    let err = reqwest::Client::builder().build().unwrap().get(format!("https://localhost:{port}/")).send().await.unwrap_err();
+    if FIPS {
+        assert_eq!(negotiated(group).as_deref(), Some("secp256r1MLKEM768"), "{err:?}");
+        assert!(format!("{err:?}").contains("UnknownIssuer"), "{err:?}");
+    } else {
+        assert_eq!(negotiated(group), None, "{err:?}");
+    }
+}
+
+/// A FIPS client never offers X25519: against a server with only X25519 the handshake fails.
+#[tokio::test]
+async fn the_hub_client_and_an_x25519_only_server() {
+    it_ai_direct::install_crypto_provider();
+    let (port, _, group) = server_offering(aws_lc_rs::kx_group::X25519);
+    let err = reqwest::Client::builder().build().unwrap().get(format!("https://localhost:{port}/")).send().await.unwrap_err();
+    if FIPS {
+        assert_eq!(negotiated(group), None, "{err:?}");
+        assert!(!format!("{err:?}").contains("UnknownIssuer"), "the handshake must fail before the certificate: {err:?}");
+    } else {
+        assert_eq!(negotiated(group).as_deref(), Some("X25519"), "{err:?}");
+    }
+}
+
+#[test]
+fn the_installed_provider_is_fips_exactly_in_a_fips_build() {
+    it_ai_direct::install_crypto_provider();
+    assert_eq!(rustls::crypto::CryptoProvider::get_default().unwrap().fips(), FIPS);
 }

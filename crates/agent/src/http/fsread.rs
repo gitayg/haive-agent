@@ -13,7 +13,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use sha2::{Digest, Sha256};
+use it_ai_crypto::Sha256;
 
 use super::{json_resp, percent_decode, resolve_path, Config, Resp};
 
@@ -155,7 +155,7 @@ pub(super) fn sha256_file(full: &Path) -> std::io::Result<Option<(u64, String)>>
         h.update(&buf[..n]);
         size += n as u64;
     }
-    Ok(Some((size, format!("{:x}", h.finalize()))))
+    Ok(Some((size, it_ai_crypto::hex(&h.finalize()))))
 }
 
 #[cfg(test)]
