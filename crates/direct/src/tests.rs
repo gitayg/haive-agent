@@ -260,3 +260,90 @@ async fn a_put_relays_its_raw_body() {
     let r = &hub.hits("/m/thing")[0];
     assert_eq!((r.method.as_str(), r.body.clone(), r.param("target")), ("PUT", vec![9, 9], Some("relay://r1".to_string())));
 }
+
+/// An ML-DSA-65 capability (docs/PQ-SIGNATURES.md) is ~4.7 KB of base64url. The controller
+/// carries the hub's token unchanged in `X-IT-AI-Capability` to the agent's own HTTP server
+/// (tiny_http, as the agent runs it), which reads it byte for byte, and it verifies there.
+#[tokio::test]
+async fn a_4_7_kb_ml_dsa_capability_reaches_the_agent_intact() {
+    const TOKEN: &str = include_str!("../../cap/src/testdata/golden-mldsa65.token");
+    const PUB: &str = include_str!("../../cap/src/testdata/golden-mldsa65.pub.hex");
+    let hub = FakeHub::start(|r| match r.path.as_str() {
+        "/m/capability" => testhub::json(200, json!({"ok": true, "cap": TOKEN})),
+        _ => testhub::text(404, "no"),
+    });
+    let agent = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let port = agent.server_addr().to_ip().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rq = agent.recv().unwrap();
+        let got = rq.headers().iter().find(|h| h.field.equiv(it_ai_cap::HEADER)).map(|h| h.value.as_str().to_string());
+        let _ = tx.send(got);
+        let _ = rq.respond(tiny_http::Response::from_string("{\"ok\":true}"));
+    });
+    let ctl = ctl(&hub);
+    ctl.pin_direct("relay://r1", &format!("http://127.0.0.1:{port}"), "DT");
+    let r = ctl.call_direct_only("relay://r1", Op::post_json("exec", json!({"cmd": "id"}))).await.unwrap();
+    assert_eq!(r.status(), 200);
+    let got = rx.recv_timeout(Duration::from_secs(10)).unwrap().expect("the header arrived");
+    assert_eq!((got.len(), got == TOKEN), (4687, true));
+    let pk = it_ai_cap::mldsa65_pubkey_from_hex(PUB).unwrap();
+    let p = it_ai_cap::parse_and_verify_keys(&got, &[(it_ai_cap::ML_DSA_65, &pk)], "hc-golden", "exec", "id", 1_700_000_010).unwrap();
+    assert_eq!(p.alg, it_ai_cap::ML_DSA_65);
+}
+
+const LEAF_ECDSA: (&str, &str) = (include_str!("../../crypto/src/testdata/lan/leaf-ecdsa.pem"), include_str!("../../crypto/src/testdata/lan/leaf-ecdsa.key"));
+const LEAF_MLDSA: (&str, &str) = (include_str!("../../crypto/src/testdata/lan/leaf-mldsa65.pem"), include_str!("../../crypto/src/testdata/lan/leaf-mldsa65.key"));
+const CA_ECDSA: &str = include_str!("../../crypto/src/testdata/lan/ca-ecdsa.pem");
+const CA_MLDSA: &str = include_str!("../../crypto/src/testdata/lan/ca-mldsa65.pem");
+
+/// A LAN agent as 3.24+ runs it: tiny_http `Server::https_pq`, answering 200 to everything.
+fn tls_agent(pq: bool) -> u16 {
+    let ssl = |p: (&str, &str)| tiny_http::SslConfig { certificate: p.0.as_bytes().to_vec(), private_key: p.1.as_bytes().to_vec() };
+    let server = tiny_http::Server::https_pq("127.0.0.1:0", ssl(LEAF_ECDSA), pq.then(|| ssl(LEAF_MLDSA))).unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    std::thread::spawn(move || {
+        for rq in server.incoming_requests() {
+            let _ = rq.respond(tiny_http::Response::from_string("{\"ok\":true}"));
+        }
+    });
+    port
+}
+
+fn direct_hub(port: u16, ca: String, ca_mldsa: Option<&'static str>) -> FakeHub {
+    FakeHub::start(move |r| match r.path.as_str() {
+        "/m/direct" => testhub::json(200, json!({"ips": ["127.0.0.1"], "port": port, "token": "DT"})),
+        "/m/capability" => testhub::json(200, json!({"ok": true, "cap": "CAP"})),
+        "/m/ca" => testhub::text(200, &ca),
+        "/m/ca-mldsa" => match ca_mldsa {
+            Some(pem) => testhub::text(200, pem),
+            None => testhub::text(404, "not found"),
+        },
+        _ => testhub::text(404, "no"),
+    })
+}
+
+/// The controller's own route probe, end to end. Its `/m/ca` is an ECDSA CA that did NOT sign
+/// the agent's ECDSA leaf, so the probe can pass only over the ML-DSA-65 chain: the controller
+/// fetched `/m/ca-mldsa`, asked for that chain, and verified it.
+#[tokio::test]
+async fn the_controller_reaches_a_pq_agent_over_the_ml_dsa_chain() {
+    let unrelated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap().cert.pem();
+    let hub = direct_hub(tls_agent(true), unrelated.clone(), Some(CA_MLDSA));
+    assert!(ctl(&hub).is_direct("relay://r1").await, "the ML-DSA-65 chain was not used");
+    assert_eq!(hub.hits("/m/ca-mldsa").len(), 1);
+    // Control: the same agent without its ML-DSA chain is not trusted by this controller.
+    let hub = direct_hub(tls_agent(false), unrelated, Some(CA_MLDSA));
+    assert!(!ctl(&hub).is_direct("relay://r1").await);
+}
+
+/// A hub older than 3.43.0 (404 on `/m/ca-mldsa`): the controller trusts the ECDSA CA only and
+/// still reaches the agent, which serves it ECDSA.
+#[tokio::test]
+async fn the_controller_and_an_older_hub_use_ecdsa() {
+    for pq_agent in [true, false] {
+        let hub = direct_hub(tls_agent(pq_agent), CA_ECDSA.to_string(), None);
+        assert!(ctl(&hub).is_direct("relay://r1").await, "pq agent: {pq_agent}");
+        assert_eq!(hub.hits("/m/ca-mldsa").len(), 1);
+    }
+}

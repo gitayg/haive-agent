@@ -74,25 +74,30 @@ impl RustlsContext {
     pub(crate) fn from_pem(
         certificates: Vec<u8>,
         private_key: Zeroizing<Vec<u8>>,
+        pq: Option<(Vec<u8>, Zeroizing<Vec<u8>>)>,
     ) -> Result<Self, Box<dyn Error + Send + Sync>> {
-        use rustls::pki_types::pem::PemObject;
-        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+        let provider = Arc::new(it_ai_crypto::tls::provider());
+        let classical = certified_key(&certificates, &private_key, &provider)?;
+        // IT-AI patch: a second chain (ML-DSA-65) for clients that ask for it with ALPN
+        // `itai-pq/1`; see `PqResolver`. Its key must be ML-DSA-65.
+        let pq = match pq {
+            Some((c, k)) => {
+                let ck = certified_key(&c, &k, &provider)?;
+                if ck.key.choose_scheme(&[rustls::SignatureScheme::ML_DSA_65]).is_none() {
+                    return Err("the post-quantum chain's key is not ML-DSA-65".into());
+                }
+                Some(ck)
+            }
+            None => None,
+        };
 
-        let certificate_chain = CertificateDer::pem_slice_iter(&certificates)
-            .collect::<Result<Vec<_>, _>>()?;
-
-        if certificate_chain.is_empty() {
-            return Err("Couldn't extract certificate chain from config.".into());
-        }
-
-        let private_key = PrivateKeyDer::from_pem_slice(&private_key)?;
-
-        let tls_conf = rustls::ServerConfig::builder_with_provider(Arc::new(
-            it_ai_crypto::tls::provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(certificate_chain, private_key)?;
+        let mut tls_conf = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(PqResolver { classical, pq }));
+        // The server's own ALPN list: a client offering `itai-pq/1` (and `http/1.1`) settles
+        // on http/1.1, so the HTTP layer never sees the signal.
+        tls_conf.alpn_protocols = vec![b"http/1.1".to_vec()];
         it_ai_crypto::tls::assert_server(&tls_conf);
 
         Ok(Self(Arc::new(tls_conf)))
@@ -106,6 +111,58 @@ impl RustlsContext {
         Ok(RustlsStream(Arc::new(Mutex::new(
             rustls::StreamOwned::new(connection, stream),
         ))))
+    }
+}
+
+// IT-AI patch: PEM chain + key to a rustls CertifiedKey (the key must match the leaf). PEM
+// parsing is rustls-pki-types'; the key may be PKCS#8, PKCS#1 or SEC1.
+fn certified_key(
+    certificates: &[u8],
+    private_key: &[u8],
+    provider: &rustls::crypto::CryptoProvider,
+) -> Result<Arc<rustls::sign::CertifiedKey>, Box<dyn Error + Send + Sync>> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    let certificate_chain =
+        CertificateDer::pem_slice_iter(certificates).collect::<Result<Vec<_>, _>>()?;
+    if certificate_chain.is_empty() {
+        return Err("Couldn't extract certificate chain from config.".into());
+    }
+    let private_key = PrivateKeyDer::from_pem_slice(private_key)?;
+    Ok(Arc::new(rustls::sign::CertifiedKey::from_der(
+        certificate_chain,
+        private_key,
+        provider,
+    )?))
+}
+
+// IT-AI patch: chooses the chain per ClientHello, docs/PQ-SIGNATURES.md part 3. The ML-DSA-65
+// chain goes only to a client that lists the ALPN id `itai-pq/1` (a 3.24+ controller, which
+// trusts the ML-DSA CA) and offers ML-DSA-65; everything else gets the classical chain. Not by
+// signature_algorithms alone: 3.22/3.23 controllers (rustls 0.23.48) offer ML-DSA-65 while
+// trusting only the ECDSA CA.
+#[derive(Debug)]
+struct PqResolver {
+    classical: Arc<rustls::sign::CertifiedKey>,
+    pq: Option<Arc<rustls::sign::CertifiedKey>>,
+}
+
+impl rustls::server::ResolvesServerCert for PqResolver {
+    fn resolve(
+        &self,
+        hello: rustls::server::ClientHello<'_>,
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        let asks = hello
+            .alpn()
+            .map_or(false, |mut ids| ids.any(|id| id == it_ai_crypto::tls::PQ_CHAIN_ALPN))
+            && hello
+                .signature_schemes()
+                .contains(&rustls::SignatureScheme::ML_DSA_65);
+        match &self.pq {
+            Some(pq) if asks => Some(pq.clone()),
+            _ => Some(self.classical.clone()),
+        }
     }
 }
 

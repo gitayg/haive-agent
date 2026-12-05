@@ -233,6 +233,68 @@ jobs:
         with:
           files: out/*
 
+  # Detached ML-DSA-65 (FIPS 204) signatures, docs/PQ-SIGNATURES.md part 1: from 3.24.0 the agent
+  # self-replaces only with a binary whose <asset>.sig (ed25519, above) AND <asset>.mldsa65.sig both
+  # verify against the keys pinned in crates/agent/src/updatesig.rs (UPDATE_KEYS). The private key
+  # lives ONLY as the UPDATE_SIGNING_KEY_MLDSA65 repo secret (PKCS#8 PEM, made by
+  # scripts/gen-mldsa-update-key.sh). A job of its own because ML-DSA needs OpenSSL 3.5 or later and
+  # the build runners do not have it (ubuntu-24.04 ships 3.0), so it signs inside alpine:3.22
+  # (OpenSSL 3.5), pinned by digest, and checks each signature before publishing it. Signs exactly
+  # what the ed25519 step signed: every file of every build artifact except the signatures. Fails
+  # the release if the secret is missing.
+  sign-mldsa:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: it-ai-*
+          path: dl
+          merge-multiple: true
+      - name: Sign binaries (ML-DSA-65 detached)
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY_MLDSA65: ${{ secrets.UPDATE_SIGNING_KEY_MLDSA65 }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY_MLDSA65" ]; then
+            echo "::error::UPDATE_SIGNING_KEY_MLDSA65 secret is not set — refusing to publish a release without ML-DSA-65 signatures (agents 3.24.0+ would reject every update). Add the key from scripts/gen-mldsa-update-key.sh as the UPDATE_SIGNING_KEY_MLDSA65 secret."
+            exit 1
+          fi
+          mkdir out
+          docker run --rm -e UPDATE_SIGNING_KEY_MLDSA65 -v "$PWD:/w" -w /w \
+            alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f sh -euc '
+              apk add --no-cache openssl >/dev/null
+              openssl version
+              openssl list -signature-algorithms | grep -q ML-DSA-65
+              umask 077
+              printf "%s" "$UPDATE_SIGNING_KEY_MLDSA65" > /tmp/key.pem
+              openssl pkey -in /tmp/key.pem -pubout -out /tmp/pub.pem
+              for f in dl/*; do
+                [ -f "$f" ] || continue
+                case "$f" in *.sig) continue;; esac
+                s="out/${f#dl/}.mldsa65.sig"
+                openssl pkeyutl -sign -inkey /tmp/key.pem -rawin -in "$f" -out "$s"
+                openssl pkeyutl -verify -pubin -inkey /tmp/pub.pem -rawin -in "$f" -sigfile "$s" >/dev/null
+              done
+              rm -f /tmp/key.pem
+              chmod 644 out/*'
+          n_in="$(find dl -maxdepth 1 -type f ! -name '*.sig' | wc -l)"
+          n_out="$(find out -maxdepth 1 -type f -name '*.mldsa65.sig' | wc -l)"
+          [ "$n_in" -gt 0 ] && [ "$n_in" -eq "$n_out" ] || { echo "::error::signed $n_out of $n_in files"; exit 1; }
+          ls -l out
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: out/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mldsa65-signatures
+          path: out/*
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: out/*
+
   # A CycloneDX 1.5 SBOM for every released binary (EU CRA / NIST SSDF): `<asset>.cdx.json`,
   # from the lockfile and the asset's own target and features (default, headless, FIPS), so
   # each lists exactly the crates that binary's build resolves. cargo-cyclonedx reads
@@ -285,7 +347,7 @@ jobs:
   # One SHA256SUMS covering every released binary (and SBOM), so installs can verify
   # integrity (the MCP install command checks this before chmod +x).
   checksums:
-    needs: [build, sbom]
+    needs: [build, sbom, sign-mldsa]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:

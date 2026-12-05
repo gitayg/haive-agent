@@ -16,6 +16,7 @@ mod rustcrypto;
 #[cfg(not(feature = "fips"))]
 mod osrng;
 mod ed25519;
+mod mldsa;
 pub mod tls;
 
 #[cfg(feature = "fips")]
@@ -72,6 +73,16 @@ pub fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
 /// (small-order keys and `R`, non-canonical `s`), in both builds.
 pub fn ed25519_verify(key: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     ed25519::verify(key, msg, sig)
+}
+
+/// Length of a raw ML-DSA-65 public key (FIPS 204), and of one of its signatures.
+pub const MLDSA65_PUBLIC_KEY_LEN: usize = mldsa::PUBLIC_KEY_LEN;
+pub const MLDSA65_SIGNATURE_LEN: usize = mldsa::SIGNATURE_LEN;
+
+/// A pure ML-DSA-65 signature (empty context) over `msg` by the raw 1952-byte public `key`, as
+/// `openssl pkeyutl -sign -rawin` makes one. False on any malformed input, never panics.
+pub fn mldsa65_verify(key: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+    mldsa::verify(key, msg, sig)
 }
 
 pub fn hex(b: &[u8]) -> String {

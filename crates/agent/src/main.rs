@@ -654,6 +654,7 @@ fn main() {
     } else {
         None
     };
+    let mut cert_mldsa = None;
     let scheme: &'static str = if tls { "https" } else { "http" };
 
     let (tx, rx) = mpsc::channel::<input::Ev>();
@@ -719,14 +720,21 @@ fn main() {
         // every privileged request arriving on the LAN listener is refused (the
         // controller then uses the relay, where the hub applies the same checks
         // itself), so a fetch failure costs the shortcut, never correctness.
-        match config::fetch_cap_key(&cred) {
-            Some(k) if http::set_capability_key(&rid, &k) => {
-                println!("   lan-direct: capability key loaded");
-            }
-            _ => eprintln!(
+        // From hub 3.43.0 there is an ML-DSA-65 key as well (docs/PQ-SIGNATURES.md): holding
+        // it, the agent accepts ML-DSA-65 tokens only and says so in its hello (`cap_algs`),
+        // so the hub mints those for it. Without it, ed25519 as before, and nothing is said.
+        let (ed, mldsa) = (config::fetch_cap_key(&cred), config::fetch_cap_key_mldsa(&cred));
+        let algs = http::set_capability_keys(&rid, ed.as_deref(), mldsa.as_deref());
+        if algs.is_empty() {
+            eprintln!(
                 "warn: could not fetch the hub capability key — LAN-direct requests will be refused; \
                  controllers fall back to the relay"
-            ),
+            );
+        } else {
+            println!("   lan-direct: capability keys loaded ({})", algs.join(", "));
+        }
+        if let (Some(v), Some(o)) = (http::hello_cap_algs(&algs), si.as_object_mut()) {
+            o.insert("cap_algs".into(), v);
         }
         // LAN-direct: get a hub-signed leaf cert (SANs = our LAN IPs + a stable
         // name) so a same-LAN controller can validate a direct connection to us
@@ -744,9 +752,15 @@ fn main() {
                 })
                 .unwrap_or_default();
             sans.push(format!("{rid}.it-ai.lan"));
-            if let Some(c) = config::fetch_hub_cert(&cred, sans) {
+            if let Some(c) = config::fetch_hub_cert(&cred, sans.clone()) {
                 println!("   lan-direct: using hub-signed cert");
                 cert = Some(c);
+            }
+            // Hub 3.43.0+: an ML-DSA-65 leaf too, for 3.24+ controllers (they ask for it with
+            // ALPN `itai-pq/1`); older controllers keep getting the ECDSA chain above.
+            cert_mldsa = config::fetch_hub_cert_mldsa(&cred, sans);
+            if cert_mldsa.is_some() {
+                println!("   lan-direct: holding an ML-DSA-65 cert for post-quantum controllers");
             }
         }
         println!("   relay: dialing {relay_addr} as {rid}");
@@ -783,6 +797,7 @@ fn main() {
         share,
         grabber,
         cert,
+        cert_mldsa,
         direct_token,
     });
     schedule::run_scheduler();

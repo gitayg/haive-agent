@@ -55,6 +55,14 @@ pub fn install_crypto_provider() {
     it_ai_crypto::tls::install_default();
 }
 
+/// The LAN-direct client (`Controller::ca_client`) before `build`: trusts the hub's ECDSA CA
+/// (`/m/ca`) and, when the hub has one, its ML-DSA-65 CA (`/m/ca-mldsa`), offering ALPN
+/// `itai-pq/1` + `http/1.1` only in that case (`it_ai_crypto::tls::lan_client_config`).
+pub fn lan_client_builder(ca: &[u8], ca_mldsa: Option<&[u8]>) -> Option<reqwest::ClientBuilder> {
+    let cfg = it_ai_crypto::tls::lan_client_config(ca, ca_mldsa)?;
+    Some(reqwest::Client::builder().use_preconfigured_tls(cfg).connect_timeout(DIRECT_CONNECT_TIMEOUT))
+}
+
 #[derive(Deserialize, Clone)]
 pub struct AgentInfo {
     pub name: String,
@@ -337,16 +345,21 @@ impl Controller {
     /// `get_or_try_init`, not `get_or_init`: a failure must not be cached. The CA
     /// fetch is a network call, and a hub blip during the first device call would
     /// otherwise disable the direct route for the whole life of the process.
+    ///
+    /// From hub 3.43.0 there is a second, ML-DSA-65 CA at `/m/ca-mldsa` (404 before): the client
+    /// trusts both and offers ALPN `itai-pq/1`, which a 3.24+ agent holding an ML-DSA-65 chain
+    /// answers with it (docs/PQ-SIGNATURES.md part 3). Older agents keep serving ECDSA. Any
+    /// non-success answer there means ECDSA only, without the signal; a network error is retried.
     async fn ca_client(&self) -> Option<&reqwest::Client> {
         self.ca_client
             .get_or_try_init(|| async {
                 let pem = self.client.get(self.hub_url("ca", "")).send().await.map_err(|_| ())?.bytes().await.map_err(|_| ())?;
-                let ca = reqwest::Certificate::from_pem(&pem).map_err(|_| ())?;
-                reqwest::Client::builder()
-                    .add_root_certificate(ca)
-                    .connect_timeout(DIRECT_CONNECT_TIMEOUT)
-                    .build()
-                    .map_err(|_| ())
+                let r = self.client.get(self.hub_url("ca-mldsa", "")).send().await.map_err(|_| ())?;
+                let pq = match r.status().is_success() {
+                    true => Some(r.bytes().await.map_err(|_| ())?),
+                    false => None,
+                };
+                lan_client_builder(&pem, pq.as_deref()).ok_or(())?.build().map_err(|_| ())
             })
             .await
             .ok()

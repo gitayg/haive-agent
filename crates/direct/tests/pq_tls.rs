@@ -122,3 +122,75 @@ fn the_installed_provider_is_fips_exactly_in_a_fips_build() {
     it_ai_direct::install_crypto_provider();
     assert_eq!(rustls::crypto::CryptoProvider::get_default().unwrap().fips(), FIPS);
 }
+
+// LAN certificates, docs/PQ-SIGNATURES.md part 3: the controller's LAN client against the
+// agent's LAN listener (vendored tiny_http `Server::https_pq`), with the OpenSSL 4.1.0 chains in
+// crates/crypto/src/testdata/lan.
+const LEAF_ECDSA: (&str, &str) = (include_str!("../../crypto/src/testdata/lan/leaf-ecdsa.pem"), include_str!("../../crypto/src/testdata/lan/leaf-ecdsa.key"));
+const LEAF_MLDSA: (&str, &str) = (include_str!("../../crypto/src/testdata/lan/leaf-mldsa65.pem"), include_str!("../../crypto/src/testdata/lan/leaf-mldsa65.key"));
+const CA_ECDSA: &str = include_str!("../../crypto/src/testdata/lan/ca-ecdsa.pem");
+const CA_MLDSA: &str = include_str!("../../crypto/src/testdata/lan/ca-mldsa65.pem");
+
+fn pair(p: (&str, &str)) -> tiny_http::SslConfig {
+    tiny_http::SslConfig { certificate: p.0.as_bytes().to_vec(), private_key: p.1.as_bytes().to_vec() }
+}
+
+fn agent(pq: bool) -> u16 {
+    let server = tiny_http::Server::https_pq("127.0.0.1:0", pair(LEAF_ECDSA), pq.then(|| pair(LEAF_MLDSA))).unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    std::thread::spawn(move || {
+        for rq in server.incoming_requests() {
+            let _ = rq.respond(tiny_http::Response::from_string("ok"));
+        }
+    });
+    port
+}
+
+/// GET through `client`; the leaf certificate the agent presented, and the body.
+async fn leaf_seen(client: reqwest::ClientBuilder, port: u16) -> Result<(Vec<u8>, String), String> {
+    let r = client.tls_info(true).build().unwrap().get(format!("https://localhost:{port}/")).send().await.map_err(|e| format!("{e:?}"))?;
+    let leaf = r.extensions().get::<reqwest::tls::TlsInfo>().and_then(|t| t.peer_certificate()).ok_or("no TlsInfo")?.to_vec();
+    Ok((leaf, r.text().await.map_err(|e| e.to_string())?))
+}
+
+fn der(pem: &str) -> Vec<u8> {
+    CertificateDer::from_pem_slice(pem.as_bytes()).unwrap().to_vec()
+}
+
+/// 3.24+ controller (`lan_client_builder` with both hub CAs) and a 3.24+ agent holding both
+/// chains: the ML-DSA-65 chain is served and verified.
+#[tokio::test]
+async fn a_pq_controller_and_a_pq_agent_use_the_ml_dsa_chain() {
+    it_ai_direct::install_crypto_provider();
+    let port = agent(true);
+    let c = it_ai_direct::lan_client_builder(CA_ECDSA.as_bytes(), Some(CA_MLDSA.as_bytes())).unwrap();
+    let (leaf, body) = leaf_seen(c, port).await.unwrap();
+    assert!(leaf == der(LEAF_MLDSA.0), "the ML-DSA-65 leaf was not served");
+    assert_eq!(body, "ok");
+}
+
+/// A 3.22/3.23 controller's LAN client exactly as it was built (`add_root_certificate(/m/ca)`,
+/// no ALPN signal; its rustls offers ML-DSA-65) and a 3.24+ agent holding both chains: ECDSA.
+#[tokio::test]
+async fn an_older_controller_gets_ecdsa_from_a_pq_agent() {
+    it_ai_direct::install_crypto_provider();
+    let port = agent(true);
+    let old = reqwest::Client::builder().add_root_certificate(reqwest::Certificate::from_pem(CA_ECDSA.as_bytes()).unwrap());
+    let (leaf, body) = leaf_seen(old, port).await.unwrap();
+    assert!(leaf == der(LEAF_ECDSA.0), "an older controller must get the ECDSA leaf");
+    assert_eq!(body, "ok");
+}
+
+/// 3.24+ controller and an agent holding only ECDSA (older agent, or older hub): ECDSA, and it
+/// is still trusted. A hub with no `/m/ca-mldsa` gives the controller the ECDSA CA only: the same.
+#[tokio::test]
+async fn a_pq_controller_and_an_ecdsa_only_agent() {
+    it_ai_direct::install_crypto_provider();
+    let port = agent(false);
+    for pq_ca in [Some(CA_MLDSA.as_bytes()), None] {
+        let c = it_ai_direct::lan_client_builder(CA_ECDSA.as_bytes(), pq_ca).unwrap();
+        let (leaf, body) = leaf_seen(c, port).await.unwrap();
+        assert!(leaf == der(LEAF_ECDSA.0));
+        assert_eq!(body, "ok");
+    }
+}

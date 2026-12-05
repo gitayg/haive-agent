@@ -325,8 +325,8 @@ in, beside `aws-lc-fips-sys`, which is the one linked).
 
 An enrolled agent keeps itself on the build its hub serves. Every two minutes it fetches the hub's
 small `/bin/SHA256SUMS` and compares the published hash for its platform with its own executable;
-only when they differ does it download the binary, check its ed25519 signature against the pinned
-key, and replace itself. A hub that publishes no checksum file gets the older behaviour (download
+only when they differ does it download the binary, check its signatures against the pinned keys
+(ed25519, and from 3.24.0 also ML-DSA-65: see Signature algorithms), and replace itself. A hub that publishes no checksum file gets the older behaviour (download
 and compare bytes). A hub can also push an update (`POST /update`); if the pushed binary is
 byte-identical to the one running, the agent answers "already running this build" instead of
 reinstalling and restarting. The checksum file is not signed — a hub lying about it can only
@@ -474,8 +474,21 @@ its own LAN IPs, so the controller validates it against the hub CA — no self-s
 controller probes that address and **the probe succeeding is the detection**; any failure (no LAN
 route, refused, TLS, timeout) falls back to the relay, so nothing breaks off-LAN.
 
+**LAN certificates are post-quantum between a 3.24.0+ controller, a 3.24.0+ agent and a 3.43.0+ hub.**
+The agent asks the hub for a second leaf, ML-DSA-65, signed by the hub's ML-DSA-65 CA
+(`POST /relay/cert` with `"alg": "ml-dsa-65"`), and keeps it only if the key that comes back is
+ML-DSA-65 (an older hub ignores `alg` and returns ECDSA: the agent then holds the ECDSA chain only).
+The controller fetches that CA (`/m/ca-mldsa`), trusts it beside `/m/ca`, and then, and only then,
+offers the ALPN id `itai-pq/1` (before `http/1.1`). The agent's listener serves the ML-DSA-65 chain to
+a client that lists `itai-pq/1` and offers ML-DSA-65 in its signature algorithms, and the ECDSA chain
+to everyone else; its own ALPN list is `http/1.1`, so that is what the connection settles on. The
+signal is explicit because 3.22/3.23 controllers already offer ML-DSA-65 while trusting only the ECDSA
+CA: they keep getting ECDSA. The LAN client trusts exactly the hub's CAs (before 3.24.0 it also
+trusted the public web roots reqwest bundles).
+
 **A direct call is still governed.** Reaching an agent over the LAN does not bypass the hub: before
-each direct call the controller mints a short-lived (60 s) ed25519 **capability** from the hub, and
+each direct call the controller mints a short-lived (60 s) **capability** from the hub (ed25519, or
+ML-DSA-65 between a 3.24.0+ agent and a 3.43.0+ hub: see Signature algorithms), and
 the hub issues it only after running the same authorization, command deny-list and audit it runs on
 the relay path. The agent verifies the capability — bound to the device, the operation, and a hash of
 the arguments — in addition to its own token gate, and refuses the call without one. So the audit
@@ -509,58 +522,78 @@ then refuses the call.
 The token travels as `?mtok=` in the request URL, and transport errors quote that URL. `itai`
 and `it-ai-mcp` mask the value (`mtok=***`) in every error they print or return.
 
-## Signature algorithms (ready for post-quantum)
+## Signature algorithms (post-quantum: ML-DSA-65)
 
 Two things the agent trusts are signed: **capability tokens** (LAN-direct, above) and **self-update
-binaries** (see Updates). Both are ed25519 today, and both check signatures through one table of
-algorithms, so a post-quantum algorithm such as ML-DSA can be added as a contained change without
-breaking agents already in the field.
-
-**Capability tokens** (`crates/cap`). A token's payload is either version 1,
-`{"v":1,"dev",…}`, which always means ed25519 and is what the hub mints, or version 2,
-`{"v":2,"alg":"ed25519","dev",…}`, which names its algorithm inside the signed bytes. The agent
-reads `alg`, then checks the signature with exactly that algorithm and the key it holds for that
-algorithm. It never tries the algorithms it knows one after another, so a token cannot be accepted
-under an algorithm other than the one it declares. An `alg` the agent does not support, or holds no
-key for, is refused with `capability signature algorithm not supported`. Agents up to 3.21.0 accept
-only version 1, so the hub keeps minting version 1 (its `MINT_V2` switch is off) until every
-agent in the fleet verifies version 2.
+binaries** (see Updates). From 3.24.0 both carry **ML-DSA-65** (NIST FIPS 204), the contract in
+[`docs/PQ-SIGNATURES.md`](docs/PQ-SIGNATURES.md): pure ML-DSA with an empty context string, as
+`openssl pkeyutl -sign -rawin` makes it (OpenSSL 3.5 or later), verified by aws-lc-rs
+(`it_ai_crypto::mldsa65_verify`). Public keys are the raw 1952-byte FIPS 204 encoding (hex where text
+is needed); a signature is 3309 bytes. aws-lc-rs 1.19 has ML-DSA in its stable `signature` module, so
+no `unstable` feature is enabled. Both checks go through one table of algorithms each.
 
 **Update signatures** (`crates/agent/src/updatesig.rs`). `UPDATE_KEYS` lists every release key as
-(algorithm, public key, signature suffix); today one entry, ed25519 at `<asset>.sig`. An update is
-installed only if the signature for **every** entry verifies, so a second algorithm adds a
-requirement rather than an alternative.
+(algorithm, public key, signature suffix): ed25519 at `<asset>.sig` and ML-DSA-65 at
+`<asset>.mldsa65.sig`. An update is installed only if the signature for **every** entry verifies,
+so the second algorithm is a requirement, not an alternative: a release is only as forgeable as the
+stronger key. Every path that installs a binary goes through `updatesig::verify_update`, which
+fetches `<asset><suffix>` for each entry: the hub-pushed `/update` and both auto-update loops
+(`discovery.rs`, LAN and relay). The macOS app is checked by its code signature instead (Developer
+ID + notarization), unchanged.
 
-### Adding ML-DSA later
+- 3.24.0 is the first release signed with both keys and the first agent that requires both. Agents up
+  to 3.23 ignore `.mldsa65.sig`. A release without it is refused by 3.24.0+ agents, so every release
+  from then on carries both (`.github/workflows/build.yml` fails without either secret).
+- The hub's `/bin/` must serve `<asset>.mldsa65.sig` beside `<asset>.sig` (hub `Dockerfile`).
+- CI: the `sign-mldsa` job signs every file of every build artifact (what the ed25519 step signs)
+  with the `UPDATE_SIGNING_KEY_MLDSA65` secret (PKCS#8 PEM), inside `alpine:3.22` pinned by digest,
+  because ML-DSA needs OpenSSL 3.5 or later and the build runners have 3.0. It checks each signature
+  with `openssl pkeyutl -verify` before publishing, and `SHA256SUMS` covers the `.mldsa65.sig` files.
+- The key: `scripts/gen-mldsa-update-key.sh <out.pem>` (OpenSSL 3.5+) writes the private key (0600)
+  and prints only the public key, as the block that replaces the `MLDSA65_PUBKEY` placeholder in
+  `updatesig.rs`. Until it is replaced, `updatesig::tests::the_mldsa65_release_key_is_pinned` fails
+  and no update can verify, so a build with the placeholder cannot ship by accident.
+- Interop, checked into the tests: a signature made by OpenSSL 4.1.0 verifies with aws-lc-rs, one
+  made by aws-lc-rs verified with OpenSSL 4.1.0 (`crates/crypto/src/testdata/mldsa65`), and a
+  signature made by the workflow's own signing script (OpenSSL 3.5.10) with a key from the script
+  verifies through `UPDATE_KEYS`' ML-DSA entry, in both builds.
 
-Update signatures:
+**Capability tokens** (`crates/cap`). A token's payload is version 1, `{"v":1,"dev",…}`, which
+always means ed25519, or version 2, `{"v":2,"alg":…,"dev",…}`, which names its algorithm inside the
+signed bytes: `ed25519` or `ml-dsa-65`. The agent reads `alg`, then checks the signature with exactly
+that algorithm and the key it holds for it. It never tries the algorithms it knows one after another,
+so a token cannot be accepted under an algorithm other than the one it declares. An `alg` the agent
+does not support, or holds no key for, is refused with `capability signature algorithm not supported`.
 
-1. Add an ML-DSA verifier crate to `crates/agent/Cargo.toml`.
-2. Add one `UpdateKey` entry to `UPDATE_KEYS` (for example `alg: "ml-dsa-65"`, the pinned public
-   key, `suffix: ".mldsa.sig"`) with its verify function.
-3. CI (`.github/workflows/build.yml`, "Sign binaries"): add the private key as a new secret and one
-   signing line per asset that writes `$f.mldsa.sig` (the loop already skips `*.sig` inputs).
-4. In the same change, switch the two `verify_update_sig` calls in `crates/agent/src/discovery.rs`
-   to `updatesig::verify_update(&newb, |sfx| download_agent(&format!("{url}{sfx}")))`. They fetch
-   only `.sig` today, so once a second entry exists they refuse every auto-update until switched.
-5. Hub `Dockerfile`: also download `$a.mldsa.sig` next to `$a.sig`, so `/bin/` serves it.
+- At startup the agent fetches the hub's ed25519 key (`/relay/cap-key`, unchanged) and, from hub
+  3.43.0, its ML-DSA-65 key (`/relay/cap-key-mldsa`, 3904 hex characters). Holding the ML-DSA key it
+  says `"cap_algs": ["ed25519", "ml-dsa-65"]` in its relay hello, the hub mints it v2
+  `alg:"ml-dsa-65"` tokens, and the agent **accepts only those**: ed25519 tokens, v1 or v2, are
+  refused, so a forged ed25519 token is no way back in (no downgrade). Without the ML-DSA key (an
+  older hub, or the fetch failed) it accepts ed25519 as before and says nothing, so the hub keeps
+  minting v1 for it.
+- An ML-DSA-65 token is about 4.7 KB in the `X-IT-AI-Capability` header. The agent's HTTP server
+  (vendored tiny_http) reads header lines with no length limit, and the controllers' reqwest sends
+  one that long; both are tested end to end with a real token.
+- Agents up to 3.21.0 accept only version 1; the hub's `MINT_V2` switch for the ed25519 v2 form is
+  unchanged.
 
-Older agents ignore the extra file. New agents refuse any release that lacks it, so every release
-from then on must carry both signatures.
+**LAN certificates** (`vendor/tiny_http` `Server::https_pq`, `crates/direct` `lan_client_builder`).
+See LAN-direct: an ML-DSA-65 chain from the hub's second CA, served only to a controller that asks
+for it with the ALPN id `itai-pq/1`. Both builds: in the FIPS build the handshake signature is made by
+the AWS-LC FIPS module (its service indicator moves for it) and the listener's config is still
+asserted `fips()`.
 
-Capability tokens:
+**What is post-quantum signed, and what is not.** Post-quantum signed: update binaries (in addition
+to ed25519) and, between a 3.24.0+ agent and a 3.43.0+ hub, capability tokens; between a 3.24.0+
+controller, a 3.24.0+ agent and a 3.43.0+ hub, the LAN-direct certificate chain. Still classical:
 
-1. Add an ML-DSA verifier crate to `crates/cap/Cargo.toml` and one `Alg` entry to `ALGS` in
-   `crates/cap/src/lib.rs`.
-2. The agent needs the hub's ML-DSA public key. Serve it from a **new** hub endpoint. Do not change
-   `/relay/cap-key`: agents up to 3.21.0 accept its answer only if it is exactly 64 characters
-   (`config::fetch_cap_key`). Then pass both keys to `it_ai_cap::parse_and_verify_keys` from
-   `http::capability_ok`.
-3. Hub: add an ML-DSA signing key next to `cap.key` and mint version-2 tokens with that `alg`. Turn
-   `MINT_V2` on only once every agent verifies version 2.
-4. Real post-quantum protection needs one more step: once every agent verifies ML-DSA, the agent
-   must stop accepting ed25519 tokens (v1 and `alg:"ed25519"`). While ed25519 is accepted, anyone
-   who can forge ed25519 can declare ed25519.
+- the LAN-direct chain whenever one side is older (ECDSA hub CA and leaf, as before);
+- the hub's public web certificate (Let's Encrypt through AppCrane's Caddy) and the browser leg: no
+  public CA issues ML-DSA certificates and browsers do not accept them yet. So the TLS that carries
+  the hub's ML-DSA public key to the agent is authenticated classically (its key exchange is hybrid
+  post-quantum), as the ed25519 key's is;
+- the macOS app's code signature (Apple), and Authenticode on Windows.
 
 ## Approvals, tiers and dry runs
 
@@ -747,6 +780,13 @@ now drains at most 1 MiB through a fixed buffer, and closes the connection rathe
 of an unread body (or an unread chunked body) as the next request. Its TLS backend now runs on
 rustls 0.23 instead of 0.20.9 (see Post-quantum TLS).
 
+From 3.24.0 it also serves a second (ML-DSA-65) certificate chain on request (see LAN-direct), and its
+connection thread pool no longer strands a new connection: upstream queued a connection for an idle
+worker that had already been woken for the previous one, so when two connections arrived together
+the second waited until some keep-alive connection closed. Measured on the unpatched pool: of 8
+tasks spawned at once with 4 idle workers, 4 started; 16 simultaneous keep-alive connections left
+some unanswered after 5 s. Each is now served at once.
+
 ## Post-quantum TLS
 
 **Hybrid now.** Every TLS connection the agent, `itai` and `it-ai-mcp` open (relay, file pulls,
@@ -769,10 +809,10 @@ with one that does not.
   the LAN listener, to a peer that offers only X25519MLKEM768 (and the listener also to a peer that
   offers only X25519).
 
-**Not post-quantum.** Only the key exchange is. Certificates and signatures are classical: the
-agents' ECDSA leaf certificates and the hub CA, the hub's public certificate, ed25519 capability
-tokens and update signatures (see Signature algorithms). This protects recorded traffic against
-later decryption, not against forged signatures. A TLS 1.2-only server, or an agent or controller
+**Not post-quantum.** Only the key exchange is. The certificates are classical: the agents' ECDSA
+leaf certificates and the hub CA, and the hub's public certificate. This protects recorded traffic
+against later decryption, not against a forged certificate. Update signatures and capability tokens
+are signed with ML-DSA-65 from 3.24.0 (see Signature algorithms), outside TLS. A TLS 1.2-only server, or an agent or controller
 older than this change, still gets a classical exchange. The hub (3.39.0) makes the same change to
 its own outbound clients and its copy of tiny_http.
 
@@ -851,6 +891,10 @@ branch on the build):
   ureq client (`vendor/ureq`), its LAN listener (`vendor/tiny_http`) and the controllers' reqwest
   clients all take this provider, and each built config is asserted `fips()` (reqwest builds its
   own from the process default, so `install_crypto_provider` asserts a config built the same way).
+- ML-DSA-65 verification of update signatures and capability tokens (`aws_lc_rs::signature::ML_DSA_65`,
+  in the default build too). The module's own service indicator reports it as an approved service
+  (`crates/crypto` test `the_fips_module_approves_ml_dsa_65_verify`). Whether CMVP #5596 lists ML-DSA
+  (FIPS 204) among its approved algorithms is not confirmed here; check before claiming it.
 - Ed25519 verification of capability tokens and update signatures (`aws_lc_rs::signature::ED25519`).
   AWS-LC's verify accepts a small-order public key (the identity point verifies `R` = identity,
   `s` = 0 for every message), which ed25519-dalek's `verify_strict` refuses, so the key and `R` are

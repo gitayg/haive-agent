@@ -14,6 +14,7 @@ fn cfg(port: u16, tls: bool) -> Config {
         share: String::new(),
         grabber: crate::capture::Grabber { index: 0 },
         cert: None,
+        cert_mldsa: None,
         direct_token: String::new(),
     }
 }

@@ -190,3 +190,83 @@ mod tls_config {
     const TEST_CERT: &str = include_str!("testdata/cert.pem");
     const TEST_KEY: &str = include_str!("testdata/key.pem");
 }
+
+
+/// docs/PQ-SIGNATURES.md: the two libraries agree. `openssl.*` was signed by OpenSSL 4.1.0
+/// (`openssl pkeyutl -sign -rawin`, a throwaway ML-DSA-65 key); `aws-lc.*` by aws-lc-rs 1.19.0 and
+/// checked with `openssl pkeyutl -verify -rawin` (OpenSSL 4.1.0). Keys are the raw FIPS 204 encoding.
+mod mldsa65 {
+    use super::super::{mldsa65_verify, MLDSA65_PUBLIC_KEY_LEN, MLDSA65_SIGNATURE_LEN};
+
+    const MSG: &[u8] = include_bytes!("testdata/mldsa65/msg.txt");
+    const OPENSSL_PUB: &[u8] = include_bytes!("testdata/mldsa65/openssl.pub");
+    const OPENSSL_SIG: &[u8] = include_bytes!("testdata/mldsa65/openssl.sig");
+    const AWSLC_PUB: &[u8] = include_bytes!("testdata/mldsa65/aws-lc.pub");
+    const AWSLC_SIG: &[u8] = include_bytes!("testdata/mldsa65/aws-lc.sig");
+    /// What `openssl pkey -pubout -outform DER` puts before the raw key.
+    const SPKI_PREFIX: &str = "308207b2300b0609608648016503040312038207a100";
+
+    #[test]
+    fn verifies_a_signature_made_by_openssl() {
+        assert_eq!((OPENSSL_PUB.len(), OPENSSL_SIG.len()), (MLDSA65_PUBLIC_KEY_LEN, MLDSA65_SIGNATURE_LEN));
+        assert!(mldsa65_verify(OPENSSL_PUB, MSG, OPENSSL_SIG));
+    }
+
+    #[test]
+    fn verifies_the_signature_openssl_verified() {
+        assert!(mldsa65_verify(AWSLC_PUB, MSG, AWSLC_SIG));
+    }
+
+    #[test]
+    fn refuses_a_tampered_message_or_signature_and_the_wrong_key() {
+        let mut msg = MSG.to_vec();
+        msg[0] ^= 1;
+        assert!(!mldsa65_verify(OPENSSL_PUB, &msg, OPENSSL_SIG));
+        let mut sig = OPENSSL_SIG.to_vec();
+        sig[100] ^= 1;
+        assert!(!mldsa65_verify(OPENSSL_PUB, MSG, &sig));
+        assert!(!mldsa65_verify(AWSLC_PUB, MSG, OPENSSL_SIG));
+        assert!(!mldsa65_verify(OPENSSL_PUB, MSG, AWSLC_SIG));
+    }
+
+    #[test]
+    fn refuses_malformed_lengths_and_a_der_wrapped_key() {
+        assert!(!mldsa65_verify(OPENSSL_PUB, MSG, &OPENSSL_SIG[..MLDSA65_SIGNATURE_LEN - 1]));
+        assert!(!mldsa65_verify(&OPENSSL_PUB[1..], MSG, OPENSSL_SIG));
+        assert!(!mldsa65_verify(&[], MSG, OPENSSL_SIG));
+        assert!(!mldsa65_verify(OPENSSL_PUB, MSG, &[]));
+        let mut spki = super::unhex(SPKI_PREFIX);
+        spki.extend_from_slice(OPENSSL_PUB);
+        assert!(!mldsa65_verify(&spki, MSG, OPENSSL_SIG), "the contract's key is the raw encoding, not DER");
+    }
+
+    /// The module's own service indicator: it counts approved services, so an ML-DSA-65 verify
+    /// that moved it ran as an approved FIPS 204 service in the AWS-LC FIPS module.
+    #[cfg(feature = "fips")]
+    #[test]
+    fn the_fips_module_approves_ml_dsa_65_verify() {
+        let approved = |key: &[u8], sig: &[u8]| {
+            let before = unsafe { aws_lc_fips_sys::FIPS_service_indicator_before_call() };
+            let ok = mldsa65_verify(key, MSG, sig);
+            let after = unsafe { aws_lc_fips_sys::FIPS_service_indicator_after_call() };
+            (ok, after != before)
+        };
+        assert_eq!(approved(OPENSSL_PUB, OPENSSL_SIG), (true, true));
+        assert_eq!(approved(AWSLC_PUB, OPENSSL_SIG), (false, false), "a failed verify is not an approved service");
+    }
+
+    /// docs/PQ-SIGNATURES.md part 3: the LAN listener signs its TLS handshake with the ML-DSA-65
+    /// leaf key loaded through the TLS provider (`tls::provider()`, as vendor/tiny_http does). In a
+    /// FIPS build that signature is an approved service of the module.
+    #[cfg(feature = "fips")]
+    #[test]
+    fn the_fips_module_approves_the_lan_ml_dsa_65_handshake_signature() {
+        use rustls::pki_types::pem::PemObject;
+        let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(include_bytes!("testdata/lan/leaf-mldsa65.key")).unwrap();
+        let signer = crate::tls::provider().key_provider.load_private_key(key).unwrap().choose_scheme(&[rustls::SignatureScheme::ML_DSA_65]).unwrap();
+        let before = unsafe { aws_lc_fips_sys::FIPS_service_indicator_before_call() };
+        let sig = signer.sign(MSG).unwrap();
+        let after = unsafe { aws_lc_fips_sys::FIPS_service_indicator_after_call() };
+        assert_eq!((sig.len(), after != before), (MLDSA65_SIGNATURE_LEN, true));
+    }
+}

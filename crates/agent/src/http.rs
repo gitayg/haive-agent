@@ -16,6 +16,8 @@ mod fsread;
 mod lanbind;
 #[cfg(test)]
 mod standalone_tests;
+#[cfg(test)]
+mod capability_tests;
 
 type Resp = Response<std::io::Cursor<Vec<u8>>>;
 
@@ -31,26 +33,68 @@ pub fn loopback_port() -> u16 {
 // the hub's relay AI endpoint on the user's behalf — the tray chat posts here.
 static AI_CRED: std::sync::OnceLock<std::sync::Arc<crate::relaycred::RelayCred>> = std::sync::OnceLock::new();
 
-/// The hub's ed25519 capability public key and this agent's own relay id, both
-/// set once at startup (relay mode only) from `main`. A LAN-direct request must
-/// carry a capability this key signed, naming this id.
+/// The hub's capability public keys (ed25519, and ML-DSA-65 from hub 3.43.0) and
+/// this agent's own relay id, set once at startup (relay mode only) from `main`. A
+/// LAN-direct request must carry a capability one of these keys signed, naming this id.
 ///
-/// `OnceLock` rather than a refreshable cell on purpose: the key is the root of
-/// trust for the direct path, so a later fetch must not be able to replace it. If
-/// the startup fetch failed nothing is stored, and `capability_ok` refuses every
+/// `OnceLock` rather than a refreshable cell on purpose: the keys are the root of
+/// trust for the direct path, so a later fetch must not be able to replace them. If
+/// the startup fetches failed nothing is stored, and `capability_ok` refuses every
 /// privileged LAN request — fail closed. Those callers fall back to the relay,
 /// which authorizes on the hub, so the agent stays fully usable meanwhile.
-static CAP_PUBKEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
-static CAP_DEV: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static CAP_KEYS: std::sync::OnceLock<CapKeys> = std::sync::OnceLock::new();
 
-pub fn set_capability_key(relay_id: &str, pubkey_hex: &str) -> bool {
-    match it_ai_cap::pubkey_from_hex(pubkey_hex) {
-        Some(k) => {
-            let _ = CAP_DEV.set(relay_id.to_string());
-            CAP_PUBKEY.set(k).is_ok()
+struct CapKeys {
+    dev: String,
+    ed25519: Option<[u8; 32]>,
+    mldsa65: Option<Vec<u8>>,
+}
+
+impl CapKeys {
+    fn new(relay_id: &str, ed25519_hex: Option<&str>, mldsa65_hex: Option<&str>) -> CapKeys {
+        CapKeys {
+            dev: relay_id.to_string(),
+            ed25519: ed25519_hex.and_then(it_ai_cap::pubkey_from_hex),
+            mldsa65: mldsa65_hex.and_then(it_ai_cap::mldsa65_pubkey_from_hex),
         }
-        None => false,
     }
+
+    /// The keys a token may verify against. Once the agent holds the hub's ML-DSA-65
+    /// key it accepts ML-DSA-65 tokens only (docs/PQ-SIGNATURES.md): a forged ed25519
+    /// token is no way back in, whatever its version.
+    fn accepted(&self) -> Vec<(&'static str, &[u8])> {
+        match (&self.mldsa65, &self.ed25519) {
+            (Some(m), _) => vec![(it_ai_cap::ML_DSA_65, m.as_slice())],
+            (None, Some(e)) => vec![(it_ai_cap::ED25519, e.as_slice())],
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// Every algorithm the agent holds a key for: the relay hello's `cap_algs`.
+    fn algs(&self) -> Vec<&'static str> {
+        [(self.ed25519.is_some(), it_ai_cap::ED25519), (self.mldsa65.is_some(), it_ai_cap::ML_DSA_65)]
+            .into_iter()
+            .filter_map(|(held, alg)| held.then_some(alg))
+            .collect()
+    }
+}
+
+/// The relay hello's `cap_algs` field, given the algorithms held: present only when
+/// they include ML-DSA-65, so an agent without that key says nothing new and the hub
+/// keeps minting ed25519 tokens for it.
+pub fn hello_cap_algs(algs: &[&'static str]) -> Option<serde_json::Value> {
+    algs.contains(&it_ai_cap::ML_DSA_65).then(|| serde_json::json!(algs))
+}
+
+/// Store the capability keys the startup fetches returned (hex, as the hub serves
+/// them). Returns the algorithms now held; empty means none was usable.
+pub fn set_capability_keys(relay_id: &str, ed25519_hex: Option<&str>, mldsa65_hex: Option<&str>) -> Vec<&'static str> {
+    let keys = CapKeys::new(relay_id, ed25519_hex, mldsa65_hex);
+    let algs = keys.algs();
+    if algs.is_empty() || CAP_KEYS.set(keys).is_err() {
+        return Vec::new();
+    }
+    algs
 }
 
 /// Nonces spent by already-served capabilities. Bounded by `ReplayCache` itself
@@ -77,14 +121,26 @@ fn unix_now() -> u64 {
 /// *this* call — the authorization check, the deny-list and the audit entry all
 /// happened on the hub before it was signed.
 fn capability_ok(req: &Request, path: &str, body: Option<&serde_json::Value>) -> Result<(), it_ai_cap::CapError> {
-    let (Some(pubkey), Some(dev)) = (CAP_PUBKEY.get(), CAP_DEV.get()) else {
-        return Err(it_ai_cap::CapError::Missing);
-    };
-    let (op, arg) = it_ai_cap::op_for(path, body).ok_or(it_ai_cap::CapError::WrongOp)?;
-    let token = header_value(req, it_ai_cap::HEADER).ok_or(it_ai_cap::CapError::Missing)?;
+    let keys = CAP_KEYS.get().ok_or(it_ai_cap::CapError::Missing)?;
     let now = unix_now();
-    let p = it_ai_cap::parse_and_verify(token.trim(), pubkey, dev, op, &arg, now)?;
+    let p = capability_payload(keys, header_value(req, it_ai_cap::HEADER).as_deref(), path, body, now)?;
     replay_cache().lock().unwrap().claim(&p.nonce, p.exp, now)
+}
+
+fn capability_payload(
+    keys: &CapKeys,
+    token: Option<&str>,
+    path: &str,
+    body: Option<&serde_json::Value>,
+    now: u64,
+) -> Result<it_ai_cap::Payload, it_ai_cap::CapError> {
+    let accepted = keys.accepted();
+    if accepted.is_empty() {
+        return Err(it_ai_cap::CapError::Missing);
+    }
+    let (op, arg) = it_ai_cap::op_for(path, body).ok_or(it_ai_cap::CapError::WrongOp)?;
+    let token = token.ok_or(it_ai_cap::CapError::Missing)?;
+    it_ai_cap::parse_and_verify_keys(token.trim(), &accepted, &keys.dev, op, &arg, now)
 }
 
 pub fn set_ai_relay(cred: std::sync::Arc<crate::relaycred::RelayCred>) {
@@ -261,6 +317,9 @@ pub struct Config {
     pub share: String,
     pub grabber: Grabber,
     pub cert: Option<(Vec<u8>, Vec<u8>)>,
+    /// The hub-signed ML-DSA-65 leaf (hub 3.43.0+), served only to a controller that asks for it
+    /// with ALPN `itai-pq/1`; everyone else gets `cert`. docs/PQ-SIGNATURES.md part 3.
+    pub cert_mldsa: Option<(Vec<u8>, Vec<u8>)>,
     pub direct_token: String,
 }
 
@@ -343,10 +402,8 @@ fn build_server(cfg: &Config) -> Result<Server, lanbind::BindError> {
     let addr = format!("{host}:{}", cfg.port);
     if cfg.tls {
         let (c, k) = cfg.cert.clone().ok_or("TLS is on but there is no certificate")?;
-        Server::https(
-            addr,
-            tiny_http::SslConfig { certificate: c, private_key: k },
-        )
+        let pq = cfg.cert_mldsa.clone().map(|(c, k)| tiny_http::SslConfig { certificate: c, private_key: k });
+        Server::https_pq(addr, tiny_http::SslConfig { certificate: c, private_key: k }, pq)
     } else {
         Server::http(addr)
     }

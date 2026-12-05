@@ -22,4 +22,7 @@ fips = ["it-ai-crypto/fips", "it-ai-cap/fips"]
 [dev-dependencies]
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 rcgen = "0.13"
+# The agent's own HTTP server (vendor/tiny_http, through the workspace patch), as the far end of
+# a LAN-direct call in tests; `ssl-rustls` for its LAN listener (`Server::https_pq`).
+tiny_http = { version = "0.12", features = ["ssl-rustls"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }

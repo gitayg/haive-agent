@@ -55,3 +55,51 @@ pub fn assert_client(cfg: &rustls::ClientConfig) {
 pub fn assert_server(cfg: &rustls::ServerConfig) {
     assert!(!crate::FIPS || cfg.fips(), "FIPS build: a TLS server config is not FIPS (rustls ServerConfig::fips() is false)");
 }
+
+/// The ALPN id a 3.24+ controller offers (beside `http/1.1`) to ask an agent's LAN listener for
+/// its ML-DSA-65 chain, docs/PQ-SIGNATURES.md part 3. The listener never selects it.
+pub const PQ_CHAIN_ALPN: &[u8] = b"itai-pq/1";
+
+/// Whether a PEM certificate chain and PEM private key are an ML-DSA-65 leaf and its key (the key
+/// loads in [`provider`], signs ML-DSA-65, and matches the leaf). An older hub answers an
+/// `"alg": "ml-dsa-65"` certificate request with an ECDSA leaf: false.
+pub fn is_mldsa65_pair(cert_pem: &[u8], key_pem: &[u8]) -> bool {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let (Ok(chain), Ok(key)) = (CertificateDer::pem_slice_iter(cert_pem).collect::<Result<Vec<_>, _>>(), PrivateKeyDer::from_pem_slice(key_pem)) else {
+        return false;
+    };
+    match rustls::sign::CertifiedKey::from_der(chain, key, &provider()) {
+        Ok(ck) => ck.key.choose_scheme(&[rustls::SignatureScheme::ML_DSA_65]).is_some() && ck.keys_match().is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// The controller's LAN-direct client config: trusts the hub's ECDSA CA (`/m/ca`) and, from hub
+/// 3.43.0, its ML-DSA-65 CA (`/m/ca-mldsa`). Only with the ML-DSA CA does it offer ALPN
+/// [`PQ_CHAIN_ALPN`] (before `http/1.1`): the signal tells an agent "I trust your ML-DSA chain", so
+/// it is never sent without that trust. None if the ECDSA CA does not parse; an ML-DSA CA that
+/// does not parse is left out, signal and all.
+pub fn lan_client_config(ca: &[u8], ca_mldsa: Option<&[u8]>) -> Option<rustls::ClientConfig> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::CertificateDer;
+    fn add(roots: &mut rustls::RootCertStore, pem: &[u8]) -> Option<()> {
+        let ders = CertificateDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>().ok()?;
+        let (added, _) = roots.add_parsable_certificates(ders);
+        (added > 0).then_some(())
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    add(&mut roots, ca)?;
+    let pq = ca_mldsa.and_then(|pem| add(&mut roots, pem)).is_some();
+    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider()))
+        .with_safe_default_protocol_versions()
+        .ok()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = match pq {
+        true => vec![PQ_CHAIN_ALPN.to_vec(), b"http/1.1".to_vec()],
+        false => vec![b"http/1.1".to_vec()],
+    };
+    assert_client(&cfg);
+    Some(cfg)
+}

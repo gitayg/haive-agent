@@ -35,6 +35,7 @@
 //! ```json
 //! {"v":1,"dev":"hc-…","op":"exec","arg":"<sha256-hex>","iat":…,"exp":…,"nonce":"<32-hex>"}
 //! {"v":2,"alg":"ed25519","dev":"hc-…","op":"exec","arg":"<sha256-hex>","iat":…,"exp":…,"nonce":"<32-hex>"}
+//! {"v":2,"alg":"ml-dsa-65","dev":"hc-…","op":"exec","arg":"<sha256-hex>","iat":…,"exp":…,"nonce":"<32-hex>"}
 //! ```
 //!
 //! - `v:1` carries no `alg` and always means ed25519 (64-byte signature). Every
@@ -42,6 +43,11 @@
 //! - `v:2` names its signature algorithm in `alg`, which is inside the signed
 //!   bytes. Agents ≤ 3.21.0 refuse v2, so the hub may only mint it once every
 //!   agent in the fleet verifies it.
+//! - `alg:"ml-dsa-65"` (3.24.0, docs/PQ-SIGNATURES.md): pure ML-DSA-65, empty
+//!   context, a 3309-byte signature, against the hub's key from
+//!   `/relay/cap-key-mldsa` (raw 1952 bytes, hex). The hub mints it only for a
+//!   device whose relay hello lists `ml-dsa-65` in `cap_algs`, and such an agent
+//!   accepts nothing else.
 //!
 //! The verifier reads `v`/`alg` and then checks the signature with exactly that
 //! algorithm, using the key it holds *for that algorithm* — it never tries the
@@ -168,9 +174,12 @@ pub struct Alg {
     verify: fn(key: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), CapError>,
 }
 
+/// The ML-DSA-65 (FIPS 204) algorithm name, as `alg` carries it and as [`ALGS`] lists it.
+pub const ML_DSA_65: &str = "ml-dsa-65";
+
 /// The algorithms this verifier supports — the one table every token is
 /// dispatched through.
-pub const ALGS: &[Alg] = &[Alg { name: ED25519, verify: verify_ed25519 }];
+pub const ALGS: &[Alg] = &[Alg { name: ED25519, verify: verify_ed25519 }, Alg { name: ML_DSA_65, verify: verify_mldsa65 }];
 
 fn verify_ed25519(key: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), CapError> {
     if sig.len() != 64 {
@@ -179,6 +188,13 @@ fn verify_ed25519(key: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), CapError> {
     // `it_ai_crypto::ed25519_verify` rejects small-order public keys and signatures
     // (ed25519-dalek's `verify_strict`), the same hardening the update-signature check uses.
     if it_ai_crypto::ed25519_verify(key, msg, sig) { Ok(()) } else { Err(CapError::BadSignature) }
+}
+
+fn verify_mldsa65(key: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), CapError> {
+    if sig.len() != it_ai_crypto::MLDSA65_SIGNATURE_LEN {
+        return Err(CapError::Malformed);
+    }
+    if it_ai_crypto::mldsa65_verify(key, msg, sig) { Ok(()) } else { Err(CapError::BadSignature) }
 }
 
 /// [`parse_and_verify_keys`] for a verifier that holds only the hub's ed25519
@@ -326,6 +342,16 @@ pub fn pubkey_from_hex(s: &str) -> Option<[u8; 32]> {
         *b = u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()?;
     }
     Some(out)
+}
+
+/// Decode the hub's `/relay/cap-key-mldsa` / `/m/cap-key-mldsa` response (3904 hex
+/// characters) into a raw ML-DSA-65 public key (1952 bytes).
+pub fn mldsa65_pubkey_from_hex(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    if s.len() != it_ai_crypto::MLDSA65_PUBLIC_KEY_LEN * 2 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
 #[cfg(test)]

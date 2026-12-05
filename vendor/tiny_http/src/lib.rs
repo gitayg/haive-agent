@@ -217,6 +217,22 @@ impl Server {
         })
     }
 
+    /// IT-AI patch: an HTTPS server holding a second chain (ML-DSA-65), served only to a client
+    /// whose ClientHello lists the ALPN id `itai-pq/1` and offers ML-DSA-65; every other client
+    /// gets `config`. `pq: None` is exactly [`Server::https`]. See IT-AI-PATCH.md.
+    #[cfg(feature = "ssl-rustls")]
+    pub fn https_pq<A>(
+        addr: A,
+        config: SslConfig,
+        pq: Option<SslConfig>,
+    ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>>
+    where
+        A: ToSocketAddrs,
+    {
+        let listener = ConfigListenAddr::from_socket_addrs(addr)?.bind()?;
+        Self::from_listener_pq(listener, Some(config), pq)
+    }
+
     #[cfg(unix)]
     #[inline]
     /// Shortcut for a UNIX socket server at a specific path
@@ -243,6 +259,14 @@ impl Server {
         listener: L,
         ssl_config: Option<SslConfig>,
     ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
+        Self::from_listener_pq(listener, ssl_config, None)
+    }
+
+    fn from_listener_pq<L: Into<Listener>>(
+        listener: L,
+        ssl_config: Option<SslConfig>,
+        #[allow(unused_variables)] pq: Option<SslConfig>,
+    ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
         let listener = listener.into();
         // building the "close" variable
         let close_trigger = Arc::new(AtomicBool::new(false));
@@ -265,10 +289,17 @@ impl Server {
         type SslContext = crate::ssl::SslContextImpl;
         let ssl: Option<SslContext> = {
             match ssl_config {
-                #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
+                #[cfg(feature = "ssl-openssl")]
                 Some(config) => Some(SslContext::from_pem(
                     config.certificate,
                     Zeroizing::new(config.private_key),
+                )?),
+                // IT-AI patch: the optional ML-DSA-65 chain (`Server::https_pq`).
+                #[cfg(feature = "ssl-rustls")]
+                Some(config) => Some(SslContext::from_pem(
+                    config.certificate,
+                    Zeroizing::new(config.private_key),
+                    pq.map(|p| (p.certificate, Zeroizing::new(p.private_key))),
                 )?),
                 #[cfg(not(any(feature = "ssl-openssl", feature = "ssl-rustls")))]
                 Some(_) => return Err(

@@ -1,6 +1,6 @@
 # tiny_http 0.12.0, patched for IT-AI
 
-Upstream 0.12.0 as published, with four changes, each marked `IT-AI patch` in the source:
+Upstream 0.12.0 as published, with six changes, each marked `IT-AI patch` in the source:
 
 1. `src/util/equal_reader.rs`: dropping an unread body allocated a buffer the size of the
    declared remainder (`vec![0; remaining]`). One request claiming a huge `Content-Length`
@@ -20,11 +20,31 @@ Upstream 0.12.0 as published, with four changes, each marked `IT-AI patch` in th
    error). Same public API (`Server::https`, `SslConfig`). The provider comes from the workspace
    crate `it-ai-crypto` (`it_ai_crypto::tls::provider()`, an optional path dependency enabled by
    `ssl-rustls`): the FIPS provider in a FIPS build, where the config is also asserted `fips()`.
+5. `src/util/task_pool.rs`: `spawn` queued a task whenever any worker was waiting, but a worker
+   woken for an already queued task still counts as waiting until it takes it. Two connections
+   accepted back to back with one idle worker were both queued behind that one worker, and the
+   second waited until a worker came free, i.e. until some keep-alive connection closed (seen on the
+   hub: ~30 s with 7 workers in `read_next_line`). It now queues only while waiting workers
+   outnumber the tasks already queued, and starts a thread otherwise.
+6. `ssl-rustls` second chain (`src/lib.rs` `Server::https_pq`, `src/ssl/rustls.rs` `PqResolver`):
+   an optional ML-DSA-65 chain beside the classical one, chosen per ClientHello by a rustls
+   `ResolvesServerCert`: the ML-DSA-65 chain only when the client's ALPN list contains `itai-pq/1`
+   and it offers ML-DSA-65 among its signature schemes, else the classical chain
+   (docs/PQ-SIGNATURES.md part 3, the agent's repo). The server's own ALPN list is `http/1.1`
+   (upstream set none), so a client offering `itai-pq/1` + `http/1.1` settles on http/1.1. A second
+   chain whose key is not ML-DSA-65 is refused when the server is built. `Server::https` and
+   `from_listener` are unchanged (no second chain); `SslConfig` is unchanged. The ALPN id is
+   `it_ai_crypto::tls::PQ_CHAIN_ALPN`, so this needs it-ai-crypto 3.24.0+.
 
 Tests: `tests/itai-unread-body.rs` and two unit tests in `equal_reader.rs`; each was seen
 failing on the unpatched crate (or with its patch line disabled). Patch 4 is tested from the
 agent, `crates/agent/tests/pq_tls.rs` (`lan_listener_*`): a client offering only
 X25519MLKEM768 fails the handshake against the unpatched crate and succeeds patched; a client
-offering only X25519 succeeds on both. The `rustc-serialize`
+offering only X25519 succeeds on both. Patch 5: `tests/itai-task-pool.rs` (16 keep-alive connections at once; 7 idle keep-alive
+connections plus 2 new ones, 20 rounds each) and `task_pool.rs` `itai_tests` (8 tasks spawned at
+once into a pool with 4 idle workers must all start): on the unpatched pool the unit test fails in
+round 0 ("only 4 of 8 tasks started") and the server test fails within 2 rounds ("no answer after
+5.0s"). Patch 6 is tested from the agent (`crates/agent/tests/pq_tls.rs`, the `LAN certificates`
+tests) and from the controller (`crates/direct`). The `rustc-serialize`
 dev-dependency was dropped (it no longer compiles). `tests/promptness.rs` `expect_continue`
 and `content_length_http10` fail on macOS on the unpatched crate too.

@@ -19,7 +19,7 @@ fn chunked_transfer_ops_match_the_agent_routes() {
 }
 
 mod tokens {
-    use super::super::{parse_and_verify, parse_and_verify_keys, verify_with, Alg, CapError, ALGS, ED25519};
+    use super::super::{parse_and_verify, parse_and_verify_keys, verify_with, Alg, CapError, ALGS, ED25519, ML_DSA_65};
     use base64::Engine;
     use ed25519_dalek::{Signer, SigningKey};
     use sha2::{Digest, Sha512};
@@ -91,8 +91,8 @@ mod tokens {
     }
 
     #[test]
-    fn the_table_is_ed25519_only() {
-        assert_eq!(ALGS.iter().map(|a| a.name).collect::<Vec<_>>(), ["ed25519"]);
+    fn the_table_is_ed25519_and_ml_dsa_65() {
+        assert_eq!(ALGS.iter().map(|a| a.name).collect::<Vec<_>>(), ["ed25519", "ml-dsa-65"]);
     }
 
     #[test]
@@ -117,6 +117,8 @@ mod tokens {
 
     #[test]
     fn v2_with_an_unknown_alg_fails_closed() {
+        assert_eq!(check(&ed_token(1, &payload(r#""v":2,"alg":"ml-dsa-87","#))), Err(CapError::UnsupportedAlg));
+        // A known alg this verifier holds no key for (an agent without the hub's ML-DSA key).
         assert_eq!(check(&ed_token(1, &payload(r#""v":2,"alg":"ml-dsa-65","#))), Err(CapError::UnsupportedAlg));
     }
 
@@ -184,5 +186,84 @@ mod tokens {
             Some(CapError::UnsupportedAlg),
             "the production table does not know the test alg even when handed a key for it"
         );
+    }
+
+    /// ML-DSA-65 tokens (docs/PQ-SIGNATURES.md). `GOLDEN_MLDSA` is GOLDEN_V2's payload with
+    /// `"alg":"ml-dsa-65"`, signed by aws-lc-rs with the key from seed `[7; 32]`
+    /// (`PqdsaKeyPair::from_seed`, FIPS 204 KeyGen from ξ) and checked with OpenSSL 4.1.0
+    /// (`openssl pkeyutl -verify -rawin`). The hub can derive the same public key from the same seed.
+    mod mldsa {
+        use super::*;
+        use aws_lc_rs::signature::{KeyPair, PqdsaKeyPair, ML_DSA_65_SIGNING};
+
+        const GOLDEN_MLDSA: &str = include_str!("testdata/golden-mldsa65.token");
+        const GOLDEN_MLDSA_PUB: &str = include_str!("testdata/golden-mldsa65.pub.hex");
+
+        fn pair(seed: u8) -> PqdsaKeyPair {
+            PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, &[seed; 32]).unwrap()
+        }
+
+        fn mldsa_token(seed: u8, payload: &str) -> String {
+            let mut sig = vec![0u8; it_ai_crypto::MLDSA65_SIGNATURE_LEN];
+            pair(seed).sign(payload.as_bytes(), &mut sig).unwrap();
+            format!("{}.{}", b64().encode(payload), b64().encode(sig))
+        }
+
+        fn mldsa_check(tok: &str, keys: &[(&str, &[u8])]) -> Result<&'static str, CapError> {
+            parse_and_verify_keys(tok, keys, "hc-t", "exec", "id", NOW).map(|p| p.alg)
+        }
+
+        #[test]
+        fn the_golden_token_verifies_and_its_key_comes_from_the_seed() {
+            let pk = super::super::super::mldsa65_pubkey_from_hex(GOLDEN_MLDSA_PUB).unwrap();
+            assert_eq!(pk, pair(7).public_key().as_ref());
+            let p = parse_and_verify_keys(GOLDEN_MLDSA, &[(ML_DSA_65, &pk)], "hc-golden", "exec", "id", NOW).expect("verifies");
+            assert_eq!((p.alg, p.nonce.as_str(), p.exp), (ML_DSA_65, NONCE, 1_700_000_060));
+            // ~4.7 KB: what the X-IT-AI-Capability header carries.
+            assert_eq!(GOLDEN_MLDSA.len(), 4687);
+        }
+
+        #[test]
+        fn v2_ml_dsa_65_verifies_with_its_key() {
+            let pk = pair(1).public_key().as_ref().to_vec();
+            assert_eq!(mldsa_check(&mldsa_token(1, &payload(r#""v":2,"alg":"ml-dsa-65","#)), &[(ML_DSA_65, &pk)]), Ok(ML_DSA_65));
+        }
+
+        #[test]
+        fn tampering_the_wrong_key_and_a_short_signature_are_refused() {
+            let pk = pair(1).public_key().as_ref().to_vec();
+            let keys: [(&str, &[u8]); 1] = [(ML_DSA_65, &pk)];
+            let tok = mldsa_token(1, &payload(r#""v":2,"alg":"ml-dsa-65","#));
+            assert_eq!(mldsa_check(&swap_payload(&tok, "hc-t", "hc-u"), &keys), Err(CapError::BadSignature));
+            let (p64, s64) = tok.split_once('.').unwrap();
+            let mut sig = b64().decode(s64).unwrap();
+            sig[0] ^= 1;
+            assert_eq!(mldsa_check(&format!("{p64}.{}", b64().encode(&sig)), &keys), Err(CapError::BadSignature));
+            assert_eq!(mldsa_check(&format!("{p64}.{}", b64().encode(&sig[..64])), &keys), Err(CapError::Malformed));
+            assert_eq!(mldsa_check(&mldsa_token(2, &payload(r#""v":2,"alg":"ml-dsa-65","#)), &keys), Err(CapError::BadSignature));
+        }
+
+        /// The agent that holds the hub's ML-DSA key passes only that key: every ed25519 token,
+        /// v1 or v2, is then refused, however validly signed.
+        #[test]
+        fn a_verifier_holding_only_the_ml_dsa_key_refuses_ed25519() {
+            let pk = pair(1).public_key().as_ref().to_vec();
+            let only_mldsa: [(&str, &[u8]); 1] = [(ML_DSA_65, &pk)];
+            assert_eq!(mldsa_check(&ed_token(1, &payload(r#""v":1,"#)), &only_mldsa), Err(CapError::UnsupportedAlg));
+            assert_eq!(mldsa_check(&ed_token(1, &payload(r#""v":2,"alg":"ed25519","#)), &only_mldsa), Err(CapError::UnsupportedAlg));
+            // An ed25519 signature under an ML-DSA declaration is checked as ML-DSA, and fails.
+            assert_eq!(mldsa_check(&ed_token(1, &payload(r#""v":2,"alg":"ml-dsa-65","#)), &only_mldsa), Err(CapError::Malformed));
+            // A v1 envelope cannot carry an ML-DSA signature.
+            assert_eq!(mldsa_check(&mldsa_token(1, &payload(r#""v":1,"#)), &only_mldsa), Err(CapError::UnsupportedAlg));
+        }
+
+        #[test]
+        fn the_hex_key_is_exactly_1952_bytes_of_hex() {
+            let good = GOLDEN_MLDSA_PUB.trim();
+            assert!(super::super::super::mldsa65_pubkey_from_hex(&format!("{good}\n")).is_some());
+            assert_eq!(super::super::super::mldsa65_pubkey_from_hex(&good[2..]), None);
+            assert_eq!(super::super::super::mldsa65_pubkey_from_hex(&format!("+{}", &good[1..])), None);
+            assert_eq!(super::super::super::mldsa65_pubkey_from_hex(&good[..64]), None);
+        }
     }
 }

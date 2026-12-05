@@ -22,6 +22,7 @@ fn cfg(password: &str, share: &str, direct_token: &str) -> Config {
         share: share.to_string(),
         grabber: crate::capture::Grabber { index: 0 },
         cert: None,
+        cert_mldsa: None,
         direct_token: direct_token.to_string(),
     }
 }

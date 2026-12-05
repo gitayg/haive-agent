@@ -259,6 +259,15 @@ mod tests {
         assert_eq!(p["relay_id"], "hc-1");
     }
 
+    /// `main` puts `cap_algs` into the sysinfo the hello carries, when the agent holds the
+    /// hub's ML-DSA-65 key (docs/PQ-SIGNATURES.md); the hub reads it from the hello.
+    #[test]
+    fn the_hello_carries_cap_algs() {
+        let algs = crate::http::hello_cap_algs(&["ed25519", "ml-dsa-65"]).unwrap();
+        let p: serde_json::Value = serde_json::from_slice(&super::hello_payload("hc-1", "n", &serde_json::json!({"cap_algs": algs}))).unwrap();
+        assert_eq!(p["cap_algs"], serde_json::json!(["ed25519", "ml-dsa-65"]), "{p}");
+    }
+
     #[test]
     fn loopback_dtok_survives_the_credential_switch() {
         use crate::relaycred::{RelayCred, Resolved};

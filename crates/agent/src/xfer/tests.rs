@@ -303,6 +303,7 @@ fn a_name_is_reduced_to_its_basename_and_a_dir_outside_the_sandbox_is_refused() 
         share: root.join("share").to_string_lossy().to_string(),
         grabber: crate::capture::Grabber { index: 0 },
         cert: None,
+        cert_mldsa: None,
         direct_token: String::new(),
     };
     let push_dest = crate::http::push_dest;

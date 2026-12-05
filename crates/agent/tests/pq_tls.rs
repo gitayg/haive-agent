@@ -198,3 +198,124 @@ fn the_agent_is_built_the_way_it_says() {
     assert_eq!(it_ai_crypto::FIPS, FIPS);
     assert_eq!(it_ai_crypto::fips_mode().is_ok(), FIPS, "{:?}", it_ai_crypto::fips_mode());
 }
+
+// LAN certificates, docs/PQ-SIGNATURES.md part 3. Chains made with OpenSSL 4.1.0 (`req -newkey
+// ML-DSA-65` / `ec P-256`, crates/crypto/src/testdata/lan): an ECDSA CA + leaf and an ML-DSA-65
+// CA + leaf, SANs localhost and 127.0.0.1.
+const LEAF_ECDSA: (&str, &str) = (include_str!("../../crypto/src/testdata/lan/leaf-ecdsa.pem"), include_str!("../../crypto/src/testdata/lan/leaf-ecdsa.key"));
+const LEAF_MLDSA: (&str, &str) = (include_str!("../../crypto/src/testdata/lan/leaf-mldsa65.pem"), include_str!("../../crypto/src/testdata/lan/leaf-mldsa65.key"));
+const CA_ECDSA: &str = include_str!("../../crypto/src/testdata/lan/ca-ecdsa.pem");
+const CA_MLDSA: &str = include_str!("../../crypto/src/testdata/lan/ca-mldsa65.pem");
+const PQ_ALPN: &[u8] = b"itai-pq/1";
+
+fn pair(p: (&str, &str)) -> tiny_http::SslConfig {
+    tiny_http::SslConfig { certificate: p.0.as_bytes().to_vec(), private_key: p.1.as_bytes().to_vec() }
+}
+
+/// The LAN listener as `http.rs` `build_server` builds it: `Server::https_pq` with the ECDSA
+/// chain and, when the agent holds one, the ML-DSA-65 chain.
+fn lan_server_pq(pq: bool) -> u16 {
+    let server = tiny_http::Server::https_pq("127.0.0.1:0", pair(LEAF_ECDSA), pq.then(|| pair(LEAF_MLDSA))).unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    std::thread::spawn(move || {
+        for rq in server.incoming_requests() {
+            let _ = rq.respond(tiny_http::Response::from_string("ok"));
+        }
+    });
+    port
+}
+
+fn leaf_der(pem: &str) -> Vec<u8> {
+    CertificateDer::from_pem_slice(pem.as_bytes()).unwrap().to_vec()
+}
+
+struct Seen {
+    leaf: Vec<u8>,
+    alpn: Option<Vec<u8>>,
+    resp: String,
+}
+
+/// A controller: trusts `cas`, offers `alpn`, and the signature schemes of `provider`.
+fn controller_get(port: u16, cas: &[&str], alpn: &[&[u8]], provider: CryptoProvider) -> Result<Seen, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    for ca in cas {
+        roots.add(CertificateDer::from_pem_slice(ca.as_bytes()).unwrap()).unwrap();
+    }
+    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
+    let mut conn = rustls::ClientConnection::new(Arc::new(cfg), ServerName::try_from("localhost").unwrap()).unwrap();
+    let mut sock = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut tls = rustls::Stream::new(&mut conn, &mut sock);
+    tls.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
+    let mut resp = String::new();
+    let _ = tls.read_to_string(&mut resp);
+    let leaf = conn.peer_certificates().and_then(|c| c.first()).ok_or("no peer certificate")?.to_vec();
+    Ok(Seen { leaf, alpn: conn.alpn_protocol().map(|a| a.to_vec()), resp })
+}
+
+fn assert_served(seen: &Seen, leaf_pem: &str, what: &str) {
+    assert!(seen.leaf == leaf_der(leaf_pem), "{what}: the wrong chain was served");
+    assert!(seen.resp.starts_with("HTTP/1.1 200") && seen.resp.ends_with("ok"), "{what}: {}", seen.resp);
+}
+
+/// A 3.24+ controller (both CAs, ALPN `itai-pq/1` + `http/1.1`) gets the ML-DSA-65 chain from an
+/// agent holding one, verifies it, and the connection settles on http/1.1.
+#[test]
+fn a_pq_controller_gets_the_ml_dsa_chain() {
+    let port = lan_server_pq(true);
+    let seen = controller_get(port, &[CA_ECDSA, CA_MLDSA], &[PQ_ALPN, b"http/1.1"], it_ai_crypto::tls::provider()).unwrap();
+    assert_served(&seen, LEAF_MLDSA.0, "pq controller");
+    assert_eq!(seen.alpn.as_deref(), Some(&b"http/1.1"[..]));
+    // It verified the ML-DSA chain: trusting only the ML-DSA CA works, only the ECDSA CA does not.
+    assert_served(&controller_get(port, &[CA_MLDSA], &[PQ_ALPN, b"http/1.1"], it_ai_crypto::tls::provider()).unwrap(), LEAF_MLDSA.0, "ml-dsa CA only");
+    let err = controller_get(port, &[CA_ECDSA], &[PQ_ALPN, b"http/1.1"], it_ai_crypto::tls::provider()).err().unwrap();
+    assert!(err.contains("UnknownIssuer"), "{err}");
+}
+
+/// A 3.22/3.23 controller: ECDSA CA only, ALPN `http/1.1` (reqwest without http2) or none, and
+/// ML-DSA-65 in its signature_algorithms (rustls 0.23.48 offers it by default). It gets ECDSA.
+#[test]
+fn an_older_controller_offering_ml_dsa_still_gets_ecdsa() {
+    let provider = it_ai_crypto::tls::provider();
+    assert!(
+        provider.signature_verification_algorithms.supported_schemes().contains(&rustls::SignatureScheme::ML_DSA_65),
+        "the old-controller case needs ML-DSA-65 in signature_algorithms"
+    );
+    let port = lan_server_pq(true);
+    for alpn in [&[&b"http/1.1"[..]][..], &[]] {
+        let seen = controller_get(port, &[CA_ECDSA], alpn, it_ai_crypto::tls::provider()).unwrap();
+        assert_served(&seen, LEAF_ECDSA.0, "old controller");
+    }
+}
+
+/// `itai-pq/1` without ML-DSA-65 among the signature schemes: ECDSA (the ML-DSA key could not
+/// sign the handshake).
+#[test]
+fn the_alpn_signal_alone_without_ml_dsa_gets_ecdsa() {
+    let mut provider = it_ai_crypto::tls::provider();
+    let mut algs = provider.signature_verification_algorithms;
+    let mapping: Vec<_> = algs.mapping.iter().filter(|(s, _)| !matches!(s, rustls::SignatureScheme::ML_DSA_44 | rustls::SignatureScheme::ML_DSA_65 | rustls::SignatureScheme::ML_DSA_87)).cloned().collect();
+    algs.mapping = Box::leak(mapping.into_boxed_slice());
+    provider.signature_verification_algorithms = algs;
+    let seen = controller_get(lan_server_pq(true), &[CA_ECDSA, CA_MLDSA], &[PQ_ALPN, b"http/1.1"], provider).unwrap();
+    assert_served(&seen, LEAF_ECDSA.0, "no ml-dsa offered");
+}
+
+/// A 3.24+ controller and an agent holding only ECDSA (an older hub gave it no ML-DSA leaf).
+#[test]
+fn a_pq_controller_and_an_ecdsa_only_agent() {
+    let seen = controller_get(lan_server_pq(false), &[CA_ECDSA, CA_MLDSA], &[PQ_ALPN, b"http/1.1"], it_ai_crypto::tls::provider()).unwrap();
+    assert_served(&seen, LEAF_ECDSA.0, "ecdsa-only agent");
+}
+
+/// The second chain must be ML-DSA-65: an ECDSA pair there is refused when the listener is built.
+#[test]
+fn the_pq_chain_must_be_ml_dsa_65() {
+    let err = tiny_http::Server::https_pq("127.0.0.1:0", pair(LEAF_ECDSA), Some(pair(LEAF_ECDSA))).err().unwrap();
+    assert!(err.to_string().contains("not ML-DSA-65"), "{err}");
+}

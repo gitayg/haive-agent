@@ -69,7 +69,11 @@ impl TaskPool {
     pub fn spawn(&self, code: Box<dyn FnMut() + Send>) {
         let mut queue = self.sharing.todo.lock().unwrap();
 
-        if self.sharing.waiting_tasks.load(Ordering::Acquire) == 0 {
+        // IT-AI patch: a worker woken for a queued task still counts as waiting until it takes
+        // the task, so upstream's `waiting_tasks == 0` let a second task queue behind the same
+        // worker; it then waited for a busy (keep-alive) connection to end. Queue only while
+        // idle workers outnumber the tasks already queued, else start a thread.
+        if self.sharing.waiting_tasks.load(Ordering::Acquire) <= queue.len() {
             self.add_thread(Some(code));
         } else {
             queue.push_back(code);
@@ -133,5 +137,47 @@ impl Drop for TaskPool {
             .active_tasks
             .store(999_999_999, Ordering::Release);
         self.sharing.condvar.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod itai_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    // IT-AI patch test: tasks queued faster than notified workers wake each get a thread.
+    #[test]
+    fn every_task_spawned_in_a_burst_starts_promptly() {
+        for round in 0..50 {
+            let pool = TaskPool::new();
+            let t = Instant::now();
+            while pool.sharing.waiting_tasks.load(Ordering::Acquire) < MIN_THREADS {
+                assert!(t.elapsed() < Duration::from_secs(5));
+                thread::yield_now();
+            }
+            let (started, starts) = mpsc::channel();
+            let (release, released) = mpsc::channel::<()>();
+            let released = Arc::new(Mutex::new(released));
+            let n = 2 * MIN_THREADS;
+            for _ in 0..n {
+                let started = started.clone();
+                let released = released.clone();
+                pool.spawn(Box::new(move || {
+                    started.send(()).unwrap();
+                    let _ = released.lock().unwrap().recv();
+                }));
+            }
+            for i in 0..n {
+                assert!(
+                    starts.recv_timeout(Duration::from_secs(2)).is_ok(),
+                    "round {}: only {} of {} tasks started",
+                    round,
+                    i,
+                    n
+                );
+            }
+            drop(release);
+        }
     }
 }
