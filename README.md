@@ -980,6 +980,34 @@ branch on the build):
 is built (Go's `GOFIPS140`), not on IT-AI; a self-hoster who needs FIPS end to end must put a
 FIPS-mode TLS terminator in front of the hub.
 
+## Monitor mode: show a person at the device what AI agents are doing (3.26.0)
+
+The MCP tool `monitor` (`on: true`) turns the device's own display into a full-screen log of
+everything AI agents do to it, for whoever is standing at the machine. A test run on a shared
+lab machine, a demo, a supervised fix: the person watching sees each action as it arrives.
+
+- **Left:** every command with its output and exit code (a failed one in red), file reads, writes
+  and transfers, screen views, mouse and keyboard input, the interactive shell, agent updates, and
+  the notes agents post with `monitor_note` ("Running the backend suite for PR 673, about 5
+  minutes. CPU will be high."). Repeating actions (screen polls, typing) show once a minute or so.
+- **Who did it:** each line names the agent that sent it, so several agents working on one device
+  stay apart, each in its own colour, with a legend of who was active in the last 10 minutes. The
+  name is the MCP's session token label (client, host, process), or the token's name; an approved
+  action says who approved it. It is a label for the display and authorizes nothing.
+- **Right:** CPU, RAM and network, every 2 seconds.
+
+`monitor` is a `change` (it takes over the display); `monitor_note` is a `read`, and is dropped
+while monitor mode is off. `on: false` closes the window; a second agent turning it on while it is
+already on is noted, not reopened. The window is a kiosk browser the agent starts and closes (Edge
+on Windows; Chrome, Edge, Chromium or Brave on macOS; Chromium, Chrome, Edge, Brave or Firefox on
+Linux), or `IT_AI_MONITOR_BROWSER`. With none of them, the default browser in a normal window,
+which turning the mode off cannot close (the page then says it is off). It needs a signed-in
+desktop: a Windows agent installed as the boot service (`--install`, session 0) refuses; use
+`--persist`. The page is served on the agent's loopback port behind a random key made each time
+the mode is turned on, so another local user cannot read the log. Needs hub 3.44.0: the hub sends
+the actor with each relayed request (`a`), and the MCP sends `X-IT-AI-Actor` on LAN-direct calls.
+Older agents answer the hub's `/m/monitor` with a clear "update the agent" error.
+
 ## Push a local file onto a device
 
 `push_file(device, local_path, remote_dir?, compress?)` sends a file of any size, in parts

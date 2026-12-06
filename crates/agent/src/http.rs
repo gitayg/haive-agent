@@ -518,6 +518,8 @@ fn privileged_path(path: &str) -> bool {
             | "/jobs/logs"
             | "/jobs/stop"
             | "/jobs/list"
+            | "/monitor"
+            | "/monitor/note"
     ) || path.starts_with("/shell/")
         || path.starts_with("/vpn/")
 }
@@ -566,6 +568,19 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         }
     }
     let prebody = prebody.unwrap_or_default();
+    // Monitor mode (monitor.rs): who sent this (a label only), and the action on the screen.
+    let actor = req
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv(crate::monitor::ACTOR_HEADER))
+        .map(|h| h.value.as_str().to_string())
+        .unwrap_or_else(|| if is_local { "hub".to_string() } else { "LAN-direct".to_string() });
+    if crate::monitor::on() {
+        let query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
+        if let Some((kind, text, every)) = crate::monitor::describe(method.as_str(), &path, query, &prebody) {
+            crate::monitor::record(&actor, kind, &text, "", None, every);
+        }
+    }
     // Live MJPEG streams have their own body type (a Read that never ends), so
     // they can't flow through the `Resp` (Cursor) match below — respond directly.
     if method == Method::Get && path == "/stream" {
@@ -592,7 +607,48 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
             input_ep(&prebody, tx);
             Response::from_string("").with_status_code(204)
         }
-        (Method::Post, "/exec") => exec_ep(&prebody, cfg),
+        (Method::Post, "/exec") => {
+            let r = exec_ep(&prebody, cfg);
+            if crate::monitor::on() {
+                let code = r.status_code().0;
+                let body = {
+                    use std::io::Read as _;
+                    let mut b = Vec::new();
+                    let _ = r.into_reader().read_to_end(&mut b);
+                    b
+                };
+                crate::monitor::record_run(&actor, "run", &prebody, &body);
+                Response::from_data(body).with_status_code(code).with_header(hdr("Content-Type", "application/json"))
+            } else {
+                r
+            }
+        }
+        (Method::Post, "/monitor") => {
+            let on = matches!(query_val(&url, "on").as_deref(), Some("1" | "true" | "on"));
+            match crate::monitor::set(on, &actor) {
+                Ok(msg) => json_resp(&serde_json::json!({"ok": true, "on": on, "message": msg}), 200),
+                Err(e) => json_resp(&serde_json::json!({"ok": false, "error": e}), 409),
+            }
+        }
+        (Method::Post, "/monitor/note") => {
+            let mut b = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 16 * 1024), &mut b);
+            let text = serde_json::from_str::<serde_json::Value>(&b).ok().and_then(|v| v.get("text").and_then(|t| t.as_str()).map(String::from)).unwrap_or(b);
+            if crate::monitor::note(&actor, &text) {
+                json_resp(&serde_json::json!({"ok": true}), 200)
+            } else {
+                json_resp(&serde_json::json!({"ok": false, "error": if crate::monitor::on() { "empty note" } else { "monitor mode is off on this device" }}), 409)
+            }
+        }
+        (Method::Get, "/monitor/view") if is_local => Response::from_string(crate::monitor::PAGE).with_header(hdr("Content-Type", "text/html; charset=utf-8")),
+        (Method::Get, "/monitor/events") if is_local => {
+            let k = query_val(&url, "k").unwrap_or_default();
+            let after = query_val(&url, "after").and_then(|a| a.parse().ok()).unwrap_or(0);
+            match crate::monitor::events_json(&k, after) {
+                Some(v) => json_resp(&v, 200),
+                None => json_resp(&serde_json::json!({"ok": false}), 403),
+            }
+        }
         (Method::Get, "/wol") => wol_ep(&url),
         (Method::Post, "/schedule/add") => {
             let mut b = String::new();
@@ -648,6 +704,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
                 let mut b = String::new();
                 let _ = req.as_reader().read_to_string(&mut b);
                 let (v, code) = crate::jobs::start_ep(&b, shell_command);
+                crate::monitor::record_run(&actor, "job", &b, v.to_string().as_bytes());
                 json_resp(&v, code)
             }
         }

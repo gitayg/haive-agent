@@ -159,7 +159,7 @@ impl Session {
     fn adopt(&self, st: &mut State, m: Minted, why: &str) {
         st.mode = match m {
             Minted::Token(token) => {
-                let ctl = Arc::new(Controller::new(self.hub.clone(), token.clone(), self.owner.clone(), self.client.clone()));
+                let ctl = Arc::new(Controller::new(self.hub.clone(), token.clone(), self.owner.clone(), self.client.clone()).with_actor(st.label.clone()));
                 Mode::Session { token, ctl, proven: false }
             }
             Minted::Refused(reason) => {

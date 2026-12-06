@@ -1,0 +1,536 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2026 Itay Glick
+
+//! Monitor mode (agent 3.26.0): the device's own screen shows, full screen, what AI agents are
+//! doing to it, for whoever is standing at the machine. Left: every action as it arrives, with
+//! the agent that sent it (each its own colour, so several agents working on one device stay
+//! apart), the command, its output and exit code; and the notes agents post to say what they are
+//! doing. Right: CPU, RAM and network, every 2 s.
+//!
+//! Switched on and off from the hub (`POST /monitor?on=1|0`, the MCP `monitor` tool). The page is
+//! served on the loopback server behind a random per-switch-on key, so another local user cannot
+//! read the log from 127.0.0.1 without it. Shown in a kiosk browser window this module starts and
+//! kills (Edge on Windows; Chrome, Edge, Chromium, Brave or Firefox elsewhere); with none found,
+//! the default browser, which turning the mode off cannot close (the page then says it is off).
+//! It needs a desktop: a Windows agent running as the session-0 service refuses.
+//! `IT_AI_MONITOR_BROWSER` names a browser to use instead (Chromium flags: `--kiosk --app=URL`).
+//!
+//! Who acted comes from `X-IT-AI-Actor`, set by the relay from the hub's `a` field (the MCP
+//! token's name) or by a LAN-direct caller; it only labels the display, it authorizes nothing.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Events kept for the page (a page opened late still shows the recent past).
+const KEEP: usize = 400;
+/// Output kept per event, from its end (where errors are).
+const OUT_MAX: usize = 4000;
+/// The header that names who acted.
+pub const ACTOR_HEADER: &str = "X-IT-AI-Actor";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    pub seq: u64,
+    pub ts_ms: u64,
+    pub actor: String,
+    /// run | job | note | file | screen | input | shell | agent | other
+    pub kind: &'static str,
+    pub text: String,
+    pub out: String,
+    pub code: Option<i64>,
+}
+
+#[derive(Default)]
+struct State {
+    on: bool,
+    key: String,
+    seq: u64,
+    events: VecDeque<Event>,
+    /// (actor, kind) → when it was last recorded, for repeating actions (screen polls, input).
+    last: HashMap<(String, &'static str), Instant>,
+    child: Option<std::process::Child>,
+    load: serde_json::Value,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
+    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(State::default))
+}
+
+pub fn on() -> bool {
+    with(|s| s.on)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// The end of `s`, at most `OUT_MAX` bytes, cut on a char boundary.
+fn tail(s: &str) -> String {
+    if s.len() <= OUT_MAX {
+        return s.to_string();
+    }
+    let mut i = s.len() - OUT_MAX;
+    while !s.is_char_boundary(i) {
+        i += 1;
+    }
+    format!("…{}", &s[i..])
+}
+
+/// Record one event, when the mode is on. `every` > 0 records an (actor, kind) at most that
+/// often (screen polls, input, shell typing).
+pub fn record(actor: &str, kind: &'static str, text: &str, out: &str, code: Option<i64>, every: Duration) {
+    with(|s| {
+        if !s.on {
+            return;
+        }
+        let actor = if actor.trim().is_empty() { "hub".to_string() } else { actor.trim().chars().take(80).collect() };
+        if !every.is_zero() {
+            let k = (actor.clone(), kind);
+            if s.last.get(&k).is_some_and(|t| t.elapsed() < every) {
+                return;
+            }
+            s.last.insert(k, Instant::now());
+        }
+        s.seq += 1;
+        let e = Event { seq: s.seq, ts_ms: now_ms(), actor, kind, text: text.chars().take(2000).collect(), out: tail(out), code };
+        s.events.push_back(e);
+        while s.events.len() > KEEP {
+            s.events.pop_front();
+        }
+    });
+}
+
+/// What a request to this agent was, for the display: (kind, text, repeat window). `None` for
+/// requests that are not actions (pages, the monitor itself, status polls, transfer parts).
+pub fn describe(method: &str, path: &str, query: &str, body: &str) -> Option<(&'static str, String, Duration)> {
+    let q = |k: &str| {
+        query.split('&').find_map(|kv| kv.split_once('=').filter(|(a, _)| *a == k).map(|(_, v)| pct_decode(v))).unwrap_or_default()
+    };
+    let bj = || serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
+    let bs = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let none = Duration::ZERO;
+    let d = match (method, path) {
+        // /exec and /jobs/start are recorded with their result by the caller.
+        ("POST", "/exec") | ("POST", "/jobs/start") => return None,
+        ("GET", "/frame" | "/screen" | "/stream") => ("screen", "is viewing the screen".into(), Duration::from_secs(60)),
+        ("GET", "/camera" | "/camstream") => ("screen", "took a camera picture".into(), Duration::from_secs(60)),
+        ("POST", "/input") => ("input", "is using the mouse / keyboard".into(), Duration::from_secs(15)),
+        ("POST", "/sas") => ("input", "pressed Ctrl+Alt+Del".into(), none),
+        ("GET", "/download") => ("file", format!("read file {}", q("path")), none),
+        ("GET", "/list") => ("file", format!("listed folder {}", q("path")), Duration::from_secs(5)),
+        ("GET", "/stat") => ("file", format!("looked up {}", q("path")), Duration::from_secs(5)),
+        ("GET", "/hash") => ("file", format!("hashed {}", q("path")), none),
+        ("POST", "/upload") => ("file", format!("wrote a file{}", opt(&q("dir"), " into ")), none),
+        ("POST", "/fetch-file") => ("file", "is downloading a file from the web".into(), none),
+        ("POST", "/xfer-start") => {
+            let v = bj();
+            ("file", format!("is sending a file{}", opt(&bs(&v, "dest"), " to ")), none)
+        }
+        ("POST", "/jobs/stop") => ("job", "stopped a background job".into(), none),
+        ("POST", "/shell/open") => ("shell", "opened an interactive shell".into(), none),
+        ("POST", "/shell/input") => ("shell", "is typing in the interactive shell".into(), Duration::from_secs(20)),
+        ("POST", "/shell/close") => ("shell", "closed the interactive shell".into(), none),
+        ("POST", "/update") => ("agent", "is updating this agent".into(), none),
+        ("POST", "/dissolve") => ("agent", "is removing this agent".into(), none),
+        ("POST", "/persist") => ("agent", "turned on autostart".into(), none),
+        ("GET", "/wol") => ("other", format!("sent Wake-on-LAN to {}", q("mac")), none),
+        ("POST", "/schedule/add") => ("job", "scheduled a task".into(), none),
+        ("POST", "/schedule/del") => ("job", "removed a scheduled task".into(), none),
+        (_, p) if p.starts_with("/vpn/") => ("other", format!("VPN: {}", &p[5..]), none),
+        _ => return None,
+    };
+    Some(d)
+}
+
+fn opt(v: &str, pre: &str) -> String {
+    if v.is_empty() {
+        String::new()
+    } else {
+        format!("{pre}{v}")
+    }
+}
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() => match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16) {
+                Ok(v) => {
+                    out.push(v);
+                    i += 2;
+                }
+                Err(_) => out.push(b'%'),
+            },
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A finished command (`/exec` or `/jobs/start`), from its request and JSON response.
+pub fn record_run(actor: &str, kind: &'static str, req_body: &str, resp_body: &[u8]) {
+    if !on() {
+        return;
+    }
+    let req: serde_json::Value = serde_json::from_str(req_body).unwrap_or_default();
+    let cmd = req.get("cmd").or_else(|| req.get("command")).and_then(|c| c.as_str()).unwrap_or("").trim().to_string();
+    let v: serde_json::Value = serde_json::from_slice(resp_body).unwrap_or_default();
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let mut out = s("stdout");
+    let err = s("stderr");
+    if !err.is_empty() {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&err);
+    }
+    if out.is_empty() {
+        out = s("error");
+    }
+    if v.get("detached").and_then(|x| x.as_bool()) == Some(true) {
+        out = format!("started in the background (pid {})", v.get("pid").map(|p| p.to_string()).unwrap_or_default());
+    }
+    if kind == "job" && !s("id").is_empty() {
+        out = format!("background job {} started; its output goes to the job log", s("id"));
+    }
+    let code = v.get("code").and_then(|c| c.as_i64()).or_else(|| (v.get("ok").and_then(|x| x.as_bool()) == Some(false)).then_some(-1));
+    record(actor, kind, &cmd, &out, code, Duration::ZERO);
+}
+
+/// An agent's note to whoever is watching.
+pub fn note(actor: &str, text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() || !on() {
+        return false;
+    }
+    record(actor, "note", t, "", None, Duration::ZERO);
+    true
+}
+
+/// The page's poll: events after `after`, whether the mode is still on, and the load.
+pub fn events_json(key: &str, after: u64) -> Option<serde_json::Value> {
+    with(|s| {
+        if s.key.is_empty() || !ct_eq(key, &s.key) {
+            return None;
+        }
+        let ev: Vec<serde_json::Value> = s
+            .events
+            .iter()
+            .filter(|e| e.seq > after)
+            .map(|e| serde_json::json!({"seq": e.seq, "ts": e.ts_ms, "actor": e.actor, "kind": e.kind, "text": e.text, "out": e.out, "code": e.code}))
+            .collect();
+        Some(serde_json::json!({"on": s.on, "events": ev, "load": s.load, "device": crate::hostname()}))
+    })
+}
+
+fn ct_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Turn the mode on or off. On: a new key, the load sampler, and the window. Returns a line
+/// for the hub.
+pub fn set(enable: bool, actor: &str) -> Result<String, String> {
+    if !enable {
+        let child = with(|s| {
+            let was = s.on;
+            if was {
+                s.seq += 1;
+                let e = Event { seq: s.seq, ts_ms: now_ms(), actor: actor.into(), kind: "agent", text: "turned monitor mode off".into(), out: String::new(), code: None };
+                s.events.push_back(e);
+            }
+            s.on = false;
+            s.child.take()
+        });
+        if let Some(mut c) = child {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        return Ok("monitor mode off".into());
+    }
+    #[cfg(windows)]
+    if crate::winsession::is_session0() {
+        return Err("monitor mode needs the agent in the signed-in user's session (installed with --persist), not as the boot service".into());
+    }
+    let port = crate::http::loopback_port();
+    if port == 0 {
+        return Err("agent loopback server not ready".into());
+    }
+    let already = with(|s| s.on && s.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))));
+    if already {
+        record(actor, "agent", "is also watching (monitor mode was already on)", "", None, Duration::ZERO);
+        return Ok("monitor mode already on".into());
+    }
+    let key = it_ai_crypto::random_bytes::<16>().map_err(|e| e.to_string())?.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let url = format!("http://127.0.0.1:{port}/monitor/view?k={key}");
+    let start_sampler = with(|s| {
+        let was = s.on;
+        s.on = true;
+        s.key = key.clone();
+        !was
+    });
+    if start_sampler {
+        std::thread::spawn(sample_load);
+    }
+    record(actor, "agent", "turned monitor mode on", "", None, Duration::ZERO);
+    match open_window(&url) {
+        Ok((child, how)) => {
+            with(|s| s.child = child);
+            Ok(format!("monitor mode on ({how})"))
+        }
+        Err(e) => {
+            with(|s| s.on = false);
+            Err(e)
+        }
+    }
+}
+
+/// CPU, RAM and network every 2 s while the mode is on.
+fn sample_load() {
+    use sysinfo::{Networks, System};
+    let mut sys = System::new();
+    let mut nets = Networks::new_with_refreshed_list();
+    let mut prev: Option<(u64, u64, Instant)> = None;
+    while on() {
+        sys.refresh_cpu_usage();
+        sys.refresh_memory();
+        nets.refresh(true);
+        let (rx, tx) = nets.iter().fold((0u64, 0u64), |(r, t), (_, d)| (r + d.total_received(), t + d.total_transmitted()));
+        let now = Instant::now();
+        let (rxs, txs) = match prev {
+            Some((r0, t0, at)) => {
+                let secs = now.duration_since(at).as_secs_f64().max(0.1);
+                ((rx.saturating_sub(r0) as f64 / secs) as u64, (tx.saturating_sub(t0) as f64 / secs) as u64)
+            }
+            None => (0, 0),
+        };
+        prev = Some((rx, tx, now));
+        let load = serde_json::json!({
+            "cpu": sys.global_cpu_usage().round(),
+            "mem_used": sys.used_memory(),
+            "mem_total": sys.total_memory(),
+            "rx_bps": rxs,
+            "tx_bps": txs,
+        });
+        with(|s| s.load = load);
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// Kiosk browsers to try, by platform: (program, args before the URL, whether the URL needs
+/// `--app=`).
+fn kiosk_candidates() -> Vec<(String, Vec<String>)> {
+    let profile = std::path::Path::new(&crate::persistence::home()).join(".it-ai").join("monitor-profile");
+    let prof = format!("--user-data-dir={}", profile.display());
+    let chromium = |exe: String| (exe, vec!["--kiosk".to_string(), "--no-first-run".into(), "--no-default-browser-check".into(), prof.clone(), "--app=".into()]);
+    let mut v = Vec::new();
+    // A chosen browser first (any Chromium-family program, or anything that takes `--app=URL`).
+    if let Some(exe) = std::env::var("IT_AI_MONITOR_BROWSER").ok().filter(|s| !s.trim().is_empty()) {
+        v.push(chromium(exe));
+    }
+    #[cfg(windows)]
+    {
+        for base in [std::env::var("ProgramFiles(x86)").unwrap_or_default(), std::env::var("ProgramFiles").unwrap_or_default()] {
+            if !base.is_empty() {
+                let edge = format!("{base}\\Microsoft\\Edge\\Application\\msedge.exe");
+                v.push((edge, vec!["--kiosk".into(), "--edge-kiosk-type=fullscreen".into(), "--no-first-run".into(), prof.clone(), String::new()]));
+                v.push(chromium(format!("{base}\\Google\\Chrome\\Application\\chrome.exe")));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for app in ["Google Chrome", "Microsoft Edge", "Chromium", "Brave Browser"] {
+            v.push(chromium(format!("/Applications/{app}.app/Contents/MacOS/{app}")));
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for dir in ["/usr/bin", "/usr/local/bin", "/snap/bin"] {
+            for exe in ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "microsoft-edge", "brave-browser"] {
+                v.push(chromium(format!("{dir}/{exe}")));
+            }
+        }
+        let ff = std::path::Path::new(&crate::persistence::home()).join(".it-ai").join("monitor-firefox");
+        for dir in ["/usr/bin", "/usr/local/bin", "/snap/bin"] {
+            v.push((format!("{dir}/firefox"), vec!["--kiosk".into(), "--no-remote".into(), "--profile".into(), ff.display().to_string(), String::new()]));
+        }
+    }
+    v
+}
+
+/// The argv for one candidate: the last arg is the URL's prefix (`--app=` or empty).
+pub fn kiosk_args(base: &[String], url: &str) -> Vec<String> {
+    let mut a = base.to_vec();
+    let last = a.pop().unwrap_or_default();
+    a.push(format!("{last}{url}"));
+    a
+}
+
+fn open_window(url: &str) -> Result<(Option<std::process::Child>, &'static str), String> {
+    for (exe, base) in kiosk_candidates() {
+        if !std::path::Path::new(&exe).is_file() {
+            continue;
+        }
+        if exe.ends_with("firefox") {
+            if let Some(dir) = base.get(3) {
+                let _ = std::fs::create_dir_all(dir);
+            }
+        }
+        if let Ok(c) = std::process::Command::new(&exe).args(kiosk_args(&base, url)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+            return Ok((Some(c), "full screen"));
+        }
+    }
+    // No kiosk-capable browser: the default one, in a normal window.
+    #[cfg(windows)]
+    let r = std::process::Command::new("cmd").args(["/c", "start", "", url]).status();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).status();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(url).status();
+    match r {
+        Ok(s) if s.success() => Ok((None, "default browser, not full screen: no Edge/Chrome/Chromium/Brave/Firefox found")),
+        _ => Err("no browser could be opened on this device's screen (is anyone signed in to a desktop?)".into()),
+    }
+}
+
+pub const PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><title>IT-AI monitor</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#0b0e14;color:#d7dce6;font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+#top{display:flex;align-items:center;gap:16px;padding:10px 16px;border-bottom:1px solid #1f2533;background:#0f131c}
+#top b{font:600 15px system-ui,sans-serif;color:#fff}#dev{color:#8a93a6}#agents{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
+.ag{padding:2px 9px;border-radius:10px;font:12px system-ui,sans-serif;color:#0b0e14}
+#main{display:flex;height:calc(100% - 46px)}#log{flex:4;overflow:auto;padding:12px 16px}#side{flex:1;min-width:220px;border-left:1px solid #1f2533;padding:14px;font:13px system-ui,sans-serif}
+.ev{margin:0 0 12px}.hd{display:flex;gap:8px;align-items:baseline}.t{color:#5fd0e0}.who{font-weight:600}
+.cmd{white-space:pre-wrap;word-break:break-all;margin:2px 0 0 18px;color:#fff}.cmd:before{content:"$ ";color:#8a93a6}
+.out{white-space:pre-wrap;word-break:break-all;margin:2px 0 0 18px;color:#aab2c0;max-height:18em;overflow:auto}
+.ex{margin:2px 0 0 18px;color:#5c6577}.bad{color:#ff7b72}.act{color:#cdd3de}.note{margin:2px 0 0 18px;padding:6px 10px;border-left:3px solid;background:#141a26;color:#fff;font:15px system-ui,sans-serif;white-space:pre-wrap}
+.k{font:600 11px system-ui;color:#8a93a6;letter-spacing:.06em;margin:16px 0 4px}.k:first-child{margin-top:0}.big{font:600 26px system-ui;color:#fff}
+.bar{height:8px;background:#1f2533;border-radius:4px;overflow:hidden;margin-top:4px}.bar i{display:block;height:100%;background:#5fd0e0}
+#off{display:none;position:fixed;inset:0;background:#0b0e14ee;color:#fff;font:600 28px system-ui;align-items:center;justify-content:center;text-align:center}
+#empty{color:#5c6577;font:15px system-ui;margin-top:30px}
+</style></head><body>
+<div id="top"><b>IT-AI monitor</b><span id="dev"></span><span style="color:#5c6577;font:12px system-ui">Everything an AI agent does on this device appears here.</span><div id="agents"></div></div>
+<div id="main"><div id="log"><div id="empty">Waiting for the first action…</div></div>
+<div id="side"><div class="k">CPU</div><div class="big" id="cpu">–</div><div class="bar"><i id="cpub" style="width:0"></i></div>
+<div class="k">RAM</div><div class="big" id="ram">–</div><div id="ramt" style="color:#8a93a6"></div><div class="bar"><i id="ramb" style="width:0"></i></div>
+<div class="k">NETWORK</div><div>↓ <span id="rx">–</span></div><div>↑ <span id="tx">–</span></div>
+<div class="k">AGENTS (last 10 min)</div><div id="who"></div></div></div>
+<div id="off">Monitor mode is off.<br><span style="font:16px system-ui;color:#8a93a6">You can close this window.</span></div>
+<script>
+var K=new URLSearchParams(location.search).get('k')||'',AFTER=0,SEEN={},COL={},PAL=['#5fd0e0','#f2c94c','#9b8cff','#6fcf97','#ff9f6b','#f78fb3','#7cb7ff','#d4e157'];
+function col(a){if(!COL[a])COL[a]=PAL[Object.keys(COL).length%PAL.length];return COL[a];}
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function hm(ts){var d=new Date(ts);return d.toTimeString().slice(0,8);}
+function bps(n){if(n<1024)return n+' B/s';if(n<1048576)return (n/1024).toFixed(1)+' KB/s';return (n/1048576).toFixed(1)+' MB/s';}
+function gb(n){return (n/1073741824).toFixed(1);}
+function add(e){var log=document.getElementById('log');var em=document.getElementById('empty');if(em)em.remove();
+ var near=log.scrollHeight-log.scrollTop-log.clientHeight<80;SEEN[e.actor]=e.ts;var c=col(e.actor);
+ var h='<div class="ev"><div class="hd"><span class="t">['+hm(e.ts)+']</span><span class="who" style="color:'+c+'">'+esc(e.actor)+'</span>';
+ if(e.kind==='run'||e.kind==='job'){h+='<span class="act">'+(e.kind==='job'?'started a job':'runs')+':</span></div><div class="cmd">'+esc(e.text)+'</div>';if(e.out)h+='<div class="out">'+esc(e.out)+'</div>';if(e.code!==null&&e.code!==undefined)h+='<div class="ex'+(e.code?' bad':'')+'">[exit '+e.code+']</div>';}
+ else if(e.kind==='note'){h+='<span class="act">says:</span></div><div class="note" style="border-color:'+c+'">'+esc(e.text)+'</div>';}
+ else{h+='<span class="act">'+esc(e.text)+'</span></div>';}
+ h+='</div>';log.insertAdjacentHTML('beforeend',h);while(log.children.length>400)log.removeChild(log.firstChild);if(near)log.scrollTop=log.scrollHeight;}
+function legend(){var now=Date.now(),h='',t='';Object.keys(SEEN).forEach(function(a){if(now-SEEN[a]<600000){h+='<span class="ag" style="background:'+col(a)+'">'+esc(a)+'</span>';t+='<div><span style="color:'+col(a)+'">●</span> '+esc(a)+' <span style="color:#5c6577">'+hm(SEEN[a])+'</span></div>';}});document.getElementById('agents').innerHTML=h;document.getElementById('who').innerHTML=t||'<span style="color:#5c6577">none yet</span>';}
+function poll(){fetch('/monitor/events?k='+encodeURIComponent(K)+'&after='+AFTER).then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(d){
+ document.getElementById('dev').textContent=d.device||'';(d.events||[]).forEach(function(e){add(e);AFTER=e.seq;});legend();
+ var l=d.load||{};if(l.cpu!==undefined){document.getElementById('cpu').textContent=l.cpu+'%';document.getElementById('cpub').style.width=Math.min(100,l.cpu)+'%';
+ var p=l.mem_total?Math.round(l.mem_used*100/l.mem_total):0;document.getElementById('ram').textContent=p+'%';document.getElementById('ramt').textContent=gb(l.mem_used)+' / '+gb(l.mem_total)+' GB';document.getElementById('ramb').style.width=p+'%';
+ document.getElementById('rx').textContent=bps(l.rx_bps);document.getElementById('tx').textContent=bps(l.tx_bps);}
+ if(!d.on){document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},3000);return;}
+ setTimeout(poll,1000);}).catch(function(){setTimeout(poll,3000);});}
+poll();
+</script></body></html>"##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reset(on: bool) {
+        with(|s| {
+            *s = State::default();
+            s.on = on;
+            s.key = "k1".into();
+        });
+    }
+
+    // One test owns the global state, so the steps run in order.
+    #[test]
+    fn records_only_while_on_with_actor_output_and_exit() {
+        reset(false);
+        record("claude-a", "run", "ls", "x", Some(0), Duration::ZERO);
+        assert!(events_json("k1", 0).unwrap()["events"].as_array().unwrap().is_empty());
+
+        reset(true);
+        record_run("claude-a", "run", r#"{"cmd":"ls /tmp"}"#, br#"{"ok":true,"code":2,"stdout":"a\n","stderr":"no such file"}"#);
+        assert!(note("claude-b", "running the backend suite for PR 673"));
+        assert!(!note("claude-b", "   "));
+        // A repeating action within its window is recorded once per agent.
+        record("claude-a", "screen", "is viewing the screen", "", None, Duration::from_secs(60));
+        record("claude-a", "screen", "is viewing the screen", "", None, Duration::from_secs(60));
+        record("claude-b", "screen", "is viewing the screen", "", None, Duration::from_secs(60));
+        record("", "file", "read file /etc/hosts", "", None, Duration::ZERO);
+
+        let v = events_json("k1", 0).unwrap();
+        let ev = v["events"].as_array().unwrap();
+        assert_eq!(ev.len(), 5, "{v}");
+        assert_eq!(ev[0]["actor"], "claude-a");
+        assert_eq!(ev[0]["text"], "ls /tmp");
+        assert_eq!(ev[0]["out"], "a\nno such file");
+        assert_eq!(ev[0]["code"], 2);
+        assert_eq!(ev[1]["kind"], "note");
+        assert_eq!(ev[1]["actor"], "claude-b");
+        assert_eq!(ev[4]["actor"], "hub");
+        // Only what came after `after`, and nothing without the key.
+        assert_eq!(events_json("k1", 4).unwrap()["events"].as_array().unwrap().len(), 1);
+        assert!(events_json("wrong", 0).is_none());
+        assert!(events_json("", 0).is_none());
+
+        // The log keeps the last KEEP events, and long output keeps its end.
+        for i in 0..(KEEP + 10) {
+            record("a", "run", &i.to_string(), &"y".repeat(OUT_MAX + 50), Some(0), Duration::ZERO);
+        }
+        let v = events_json("k1", 0).unwrap();
+        let ev = v["events"].as_array().unwrap();
+        assert_eq!(ev.len(), KEEP);
+        assert_eq!(ev.last().unwrap()["text"], (KEEP + 9).to_string());
+        assert!(ev[0]["out"].as_str().unwrap().starts_with('…'));
+
+        // Off: the page is told, and nothing more is recorded.
+        let _ = set(false, "claude-a");
+        let v = events_json("k1", 0).unwrap();
+        assert_eq!(v["on"], false);
+        assert_eq!(v["events"].as_array().unwrap().last().unwrap()["text"], "turned monitor mode off");
+        let n = v["events"].as_array().unwrap().len();
+        record("a", "run", "late", "", Some(0), Duration::ZERO);
+        assert_eq!(events_json("k1", 0).unwrap()["events"].as_array().unwrap().len(), n);
+    }
+
+    #[test]
+    fn describes_actions_not_polls() {
+        let d = |m, p, q, b| describe(m, p, q, b).map(|(k, t, _)| (k, t));
+        assert_eq!(d("GET", "/download", "path=C%3A%5Clogs%5Ca+b.txt", ""), Some(("file", "read file C:\\logs\\a b.txt".into())));
+        assert_eq!(d("POST", "/xfer-start", "", r#"{"dest":"/opt/x.bin"}"#), Some(("file", "is sending a file to /opt/x.bin".into())));
+        assert_eq!(d("POST", "/sas", "", ""), Some(("input", "pressed Ctrl+Alt+Del".into())));
+        assert_eq!(d("POST", "/vpn/up", "", ""), Some(("other", "VPN: up".into())));
+        for (m, p) in [("POST", "/exec"), ("POST", "/jobs/start"), ("GET", "/"), ("GET", "/jobs/logs"), ("PUT", "/xfer-part"), ("GET", "/xfer-status"), ("POST", "/monitor"), ("GET", "/shell/read")] {
+            assert_eq!(d(m, p, "", ""), None, "{m} {p}");
+        }
+        assert_eq!(pct_decode("a%2"), "a%2");
+        assert_eq!(pct_decode("%zz%41"), "%zzA");
+    }
+
+    #[test]
+    fn kiosk_urls() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(kiosk_args(&a(&["--kiosk", "--app="]), "http://127.0.0.1:5/monitor/view?k=1"), a(&["--kiosk", "--app=http://127.0.0.1:5/monitor/view?k=1"]));
+        assert_eq!(kiosk_args(&a(&["--kiosk", ""]), "http://x"), a(&["--kiosk", "http://x"]));
+    }
+}

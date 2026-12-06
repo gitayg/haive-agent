@@ -59,6 +59,7 @@ mod winbootstrap;
 #[cfg(windows)]
 mod winupdate;
 mod enrollprompt;
+mod monitor;
 
 use std::sync::{mpsc, Arc};
 use std::time::Duration;

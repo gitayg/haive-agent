@@ -98,6 +98,9 @@ pub struct Controller {
     ca_client: tokio::sync::OnceCell<reqwest::Client>,
     routes: RouteCache,
     agents: AgentsCache,
+    /// Who this controller acts as, sent to a device on the LAN-direct leg as
+    /// `X-IT-AI-Actor` for its monitor mode (the relay leg gets it from the hub).
+    actor: String,
 }
 
 impl Controller {
@@ -111,7 +114,18 @@ impl Controller {
             ca_client: tokio::sync::OnceCell::new(),
             routes: RouteCache::default(),
             agents: AgentsCache::default(),
+            actor: String::new(),
         }
+    }
+
+    /// The name a device's monitor screen shows for this controller's direct calls.
+    pub fn with_actor(mut self, actor: impl Into<String>) -> Self {
+        self.actor = actor.into().chars().filter(|c| !c.is_control()).take(80).collect();
+        self
+    }
+
+    pub fn actor(&self) -> &str {
+        &self.actor
     }
 
     pub fn with_password(mut self, password: Option<String>) -> Self {
@@ -385,6 +399,9 @@ impl Controller {
         // `authorized` gate reads `dtok` out of the URL, and a URL is the part of
         // a request most likely to end up in a log on the way past.
         rb = rb.header(it_ai_cap::HEADER, cap);
+        if !self.actor.is_empty() {
+            rb = rb.header("X-IT-AI-Actor", &self.actor);
+        }
         if let Some(p) = &self.password {
             rb = rb.basic_auth("admin", Some(p));
         }

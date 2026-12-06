@@ -187,7 +187,12 @@ pub(crate) fn serve_req(cred: &RelayCred, body: &str, lp: u16) {
     // and frozen at startup, so it still matches the loopback gate after the
     // credential switches to a device secret.
     let url = loopback_url(lp, &path, cred);
-    let r = ureq::request(&method, &url);
+    let mut r = ureq::request(&method, &url);
+    // Who the hub says sent this (the MCP token's name), for monitor mode's display.
+    if let Some(a) = v.get("a").and_then(|x| x.as_str()).filter(|a| !a.is_empty()) {
+        let a: String = a.chars().filter(|c| !c.is_control()).take(80).collect();
+        r = r.set(crate::monitor::ACTOR_HEADER, &a);
+    }
     let sent = if crate::relay_body::staged(&v) {
         let want = v.get("bl").and_then(|x| x.as_u64()).unwrap_or(0);
         match crate::relay_body::self_call(cred, req_id, want, r, &ct) {

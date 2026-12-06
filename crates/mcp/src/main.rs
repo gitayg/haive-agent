@@ -49,6 +49,21 @@ struct AgentArgs {
     dry_run: bool,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
+struct MonitorArgs {
+    device: String,
+    /// true = show the monitor full screen on the device's display; false = close it
+    on: bool,
+    /// true = only ask the hub what this would do (tier, approval); nothing changes
+    #[serde(default)]
+    dry_run: bool,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
+struct MonitorNoteArgs {
+    device: String,
+    /// One or two plain sentences for whoever is watching the device's screen
+    text: String,
+}
+#[derive(Deserialize, schemars::JsonSchema)]
 struct RunArgs {
     device: String,
     command: String,
@@ -345,7 +360,7 @@ impl Srv {
     /// LAN-direct route cache.
     fn for_call(&self, tok: &session::Effective, headers: Option<reqwest::header::HeaderMap>) -> Self {
         let ctl = match headers {
-            Some(h) => std::sync::Arc::new(Controller::new(self.hub.clone(), tok.token.clone(), self.owner.clone(), build_client(h))),
+            Some(h) => std::sync::Arc::new(Controller::new(self.hub.clone(), tok.token.clone(), self.owner.clone(), build_client(h)).with_actor(tok.ctl.actor())),
             None => tok.ctl.clone(),
         };
         Self { ctl, seen: Default::default(), on_session: tok.session, ..self.clone() }
@@ -479,6 +494,23 @@ impl Srv {
     async fn dissolve_agent(&self, Parameters(a): Parameters<AgentArgs>) -> Result<CallToolResult, ErrorData> {
         let target = self.resolve(&a.device).await.map_err(err)?;
         let r = self.hub(self.client().get(self.m("dissolve", &format!("target={}{}", urlencode(&target), dry(a.dry_run))))).await?;
+        self.finish(r, &reply::result_text).await
+    }
+
+    #[tool(description = "Monitor mode (agent 3.26.0): on = the device's own display shows, full screen, everything AI agents do to it as it happens, for whoever is standing at it: each command with its output and exit code, file reads and writes, screen views and input, and notes from monitor_note, each labelled with the agent that did it (several agents on one device get their own colours), with CPU, RAM and network beside it. off = close it. Use it when a person will watch a device while you work on it (testing on a shared machine, a demo, a supervised fix). Needs a signed-in desktop on the device. A change: may need approval.")]
+    async fn monitor(&self, Parameters(a): Parameters<MonitorArgs>) -> Result<CallToolResult, ErrorData> {
+        let target = self.resolve(&a.device).await.map_err(err)?;
+        let q = format!("target={}&on={}{}", urlencode(&target), if a.on { 1 } else { 0 }, dry(a.dry_run));
+        let r = self.hub(self.client().get(self.m("monitor", &q))).await?;
+        self.finish(r, &reply::result_text).await
+    }
+
+    #[tool(description = "Show a note on the device's monitor screen (see monitor), so whoever is watching knows what you are doing and why: e.g. 'Running the backend test suite for PR 673, about 5 minutes. CPU will be high.' Keep it to one or two plain sentences. Shown only while monitor mode is on; a read: never needs approval.")]
+    async fn monitor_note(&self, Parameters(a): Parameters<MonitorNoteArgs>) -> Result<CallToolResult, ErrorData> {
+        let target = self.resolve(&a.device).await.map_err(err)?;
+        let body = serde_json::json!({"text": a.text}).to_string();
+        let rb = self.client().post(self.m("monitor/note", &format!("target={}", urlencode(&target)))).header("Content-Type", "application/json").body(body);
+        let r = self.hub(rb).await?;
         self.finish(r, &reply::result_text).await
     }
 
@@ -797,7 +829,7 @@ impl ServerHandler for Srv {
         let mut info = ServerInfo::default();
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.instructions = Some(
-            "Control IT-AI devices by hub name: list_devices, screenshot, run_command, click/type_text/press_key, download_file, upload_file, push_file (any size: chunked, resumable, LAN-direct when possible), fetch_url (the device downloads a published https file itself, sha256-checked — preferred for release assets and CI artifacts), list_dir/file_info/file_hash (read folders, path details and sha256 without a shell or an approval — prefer them over run_command for that), camera_snapshot, update_agent, dissolve_agent, job_start/job_logs/job_stop/job_list (background commands past run_command's ~65s limit). The hub tiers every action: read and change run, blocked is refused, and privileged waits for a human's approval in the IT-AI dashboard — a tool waits up to 60 s, then returns an approval id to check with approval_status; list_approvals shows what is waiting. Never route around a pending or blocked action. Change tools take dry_run=true to see the hub's verdict without running anything.".to_string(),
+            "Control IT-AI devices by hub name: list_devices, screenshot, run_command, click/type_text/press_key, download_file, upload_file, push_file (any size: chunked, resumable, LAN-direct when possible), fetch_url (the device downloads a published https file itself, sha256-checked — preferred for release assets and CI artifacts), list_dir/file_info/file_hash (read folders, path details and sha256 without a shell or an approval — prefer them over run_command for that), camera_snapshot, update_agent, dissolve_agent, monitor/monitor_note (show a person at the device what you are doing, full screen on its display), job_start/job_logs/job_stop/job_list (background commands past run_command's ~65s limit). The hub tiers every action: read and change run, blocked is refused, and privileged waits for a human's approval in the IT-AI dashboard — a tool waits up to 60 s, then returns an approval id to check with approval_status; list_approvals shows what is waiting. Never route around a pending or blocked action. Change tools take dry_run=true to see the hub's verdict without running anything.".to_string(),
         );
         info
     }
