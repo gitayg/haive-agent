@@ -84,6 +84,17 @@ HIVE_RELAY_TOKEN=htok_… ./it-ai --relay https://your-hub.example.com --name <d
 line. `--persist` adds a per-user autostart entry; `--install` (run as root/admin) installs a boot
 service instead.
 
+**Run with nothing to enroll with, the agent asks (3.25.0).** Downloaded from the dashboard's
+*Download the agent* link and double-clicked (or started with `--relay <url>` and no token, and
+no credential saved for that hub), the agent asks for the hub address and the enrollment token
+instead of printing usage: in the terminal (on Windows, the console a double-click opens), or in
+a dialog for the macOS app opened from Finder. Pasting the whole install command into either
+prompt works too: the agent takes the `--relay` address and the `htok_…` out of it. It then runs
+itself again with the token in `HIVE_RELAY_TOKEN` (never argv) and, when no mode was given,
+`--persist --background`, the dashboard's recommended install. A start with no terminal and no
+dialog (a service, a pipe) still fails as before, and an enrolled device, a LAN start, a
+self-update restart and the detached child never ask (`crates/agent/src/enrollprompt.rs`).
+
 **LAN mode** (`./it-ai <hub-ip>:<port> --id <hub-id>`, what the hub's `/install.sh` starts) registers
 over the LAN instead of through the relay. From hub 3.24.0 that registration needs a token too:
 agent 3.13.1+ sends `--relay-token` / `HIVE_RELAY_TOKEN` as `/register?tok=`, and the device is

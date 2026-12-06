@@ -58,6 +58,7 @@ mod winprobe;
 mod winbootstrap;
 #[cfg(windows)]
 mod winupdate;
+mod enrollprompt;
 
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -514,6 +515,20 @@ fn main() {
     logfile::cap(&log_path());
     // An app update (IT-AI.app) leaves the replaced bundle beside the new one.
     appbundle::cleanup_leftovers();
+
+    // Nothing to enroll with (downloaded from the dashboard and double-clicked, or
+    // `--relay` without a token): ask for it, and run again with it (enrollprompt.rs).
+    let internal = args.uninstall || args.capture_once.is_some() || args.screen_helper.is_some() || args.h264_selftest.is_some();
+    if !internal && std::env::var_os("HAIVE_DETACHED").is_none() && !SELF_RESTART.load(std::sync::atomic::Ordering::Relaxed) {
+        let lan = args.mac_id.is_some() || std::env::var_os("SCREEN_HUB").is_some();
+        let env_tok = std::env::var(relaycred::ENV_TOKEN).ok();
+        let has_cred = args.relay.as_deref().is_some_and(|r| relaycred::resolve(r, None, None, relaycred::load(&relaycred::default_path()).as_ref()).is_some());
+        if let Some(need) = enrollprompt::need(args.relay.as_deref(), lan, args.relay_token.as_deref(), env_tok.as_deref(), has_cred) {
+            if let Some(code) = enrollprompt::run(need) {
+                std::process::exit(code);
+            }
+        }
+    }
 
     if args.background && !args.uninstall {
         lan_password(&args);
