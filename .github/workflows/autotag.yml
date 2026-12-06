@@ -1,0 +1,46 @@
+# Release on a version bump, with no tag to push by hand.
+#
+# When a push to main changes the workspace version in Cargo.toml (and that version has no
+# v<version> tag yet), this tags the pushed commit and starts build.yml on the tag, exactly as
+# pushing the tag yourself would. A tag pushed with GITHUB_TOKEN does not start other workflows,
+# so build.yml is started explicitly (workflow_dispatch on the tag ref: github.ref is
+# refs/tags/v…, which every release step checks for). Pushing a tag by hand still works; a
+# version that is already tagged is left alone.
+name: autotag
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - .github/workflows/autotag.yml
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: autotag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Tag the new version and start its release build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          v=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml | head -1)
+          if [ -z "$v" ]; then echo "no workspace version in Cargo.toml"; exit 1; fi
+          t="v$v"
+          if git ls-remote --exit-code --tags origin "refs/tags/$t" >/dev/null; then
+            echo "$t is already tagged; nothing to release"
+            exit 0
+          fi
+          git tag "$t" "$GITHUB_SHA"
+          git push origin "refs/tags/$t"
+          gh workflow run build.yml --ref "$t"
+          echo "tagged $GITHUB_SHA as $t and started build.yml on it"
