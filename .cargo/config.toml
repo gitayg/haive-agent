@@ -1,0 +1,9 @@
+# Windows: link the C runtime statically, so the .exe files run on a fresh Windows
+# install that has no Visual C++ Redistributable (otherwise: "VCRUNTIME140.dll was
+# not found"). CI checks the built binaries import no VCRUNTIME/MSVCP DLL.
+# Note: a RUSTFLAGS environment variable replaces these flags; the Windows CI build sets none.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

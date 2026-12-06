@@ -980,6 +980,14 @@ branch on the build):
 is built (Go's `GOFIPS140`), not on IT-AI; a self-hoster who needs FIPS end to end must put a
 FIPS-mode TLS terminator in front of the hub.
 
+## Windows: no Visual C++ Redistributable needed (3.26.1)
+
+The Windows binaries (`it-ai.exe`, `itai.exe`, `it-ai-mcp.exe`) link the C runtime statically
+(`.cargo/config.toml`), so they start on a fresh Windows 10/11 with nothing installed first.
+Up to 3.26.0 they needed `VCRUNTIME140.dll`, and a clean machine stopped with "The code
+execution cannot proceed because VCRUNTIME140.dll was not found". The release build checks
+that no Windows binary imports a VCRUNTIME/MSVCP DLL.
+
 ## Monitor mode: show a person at the device what AI agents are doing (3.26.0)
 
 The MCP tool `monitor` (`on: true`) turns the device's own display into a full-screen log of

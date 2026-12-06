@@ -97,6 +97,22 @@ jobs:
         if: ${{ !startsWith(matrix.os, 'ubuntu') }}
         run: cargo build --release
 
+      # The Windows binaries must run on a fresh Windows with no Visual C++ Redistributable:
+      # .cargo/config.toml links the C runtime statically. Fail if any exe still imports it.
+      - name: Check the Windows binaries need no Visual C++ runtime DLL
+        if: startsWith(matrix.os, 'windows')
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $bad = $false
+          foreach ($b in 'it-ai','itai','it-ai-mcp') {
+            $deps = & $dumpbin.FullName /dependents "target\release\$b.exe" | Out-String
+            Write-Output $deps
+            if ($deps -match '(?i)(vcruntime|msvcp)\d*\.dll') { Write-Output "::error::$b.exe imports $($Matches[0])"; $bad = $true }
+          }
+          if ($bad) { exit 1 }
+
       - name: Collect artifacts
         shell: bash
         run: |
