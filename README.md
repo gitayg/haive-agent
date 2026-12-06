@@ -980,6 +980,12 @@ branch on the build):
 is built (Go's `GOFIPS140`), not on IT-AI; a self-hoster who needs FIPS end to end must put a
 FIPS-mode TLS terminator in front of the hub.
 
+## Monitor window on Linux: no keyring prompt (3.26.2)
+
+A Chromium browser (Chrome, Chromium, Edge, Brave) opened for monitor mode now starts with
+`--password-store=basic`. Its monitor profile is new, and on Ubuntu GNOME it otherwise asked to
+unlock the login keyring, a prompt that sat in front of the full-screen window.
+
 ## Windows: no Visual C++ Redistributable needed (3.26.1)
 
 The Windows binaries (`it-ai.exe`, `itai.exe`, `it-ai-mcp.exe`) link the C runtime statically

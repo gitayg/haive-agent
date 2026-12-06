@@ -387,7 +387,12 @@ fn sample_load() {
 fn kiosk_candidates() -> Vec<(String, Vec<String>)> {
     let profile = std::path::Path::new(&crate::persistence::home()).join(".it-ai").join("monitor-profile");
     let prof = format!("--user-data-dir={}", profile.display());
-    let chromium = |exe: String| (exe, vec!["--kiosk".to_string(), "--no-first-run".into(), "--no-default-browser-check".into(), prof.clone(), "--app=".into()]);
+    // --password-store=basic: the monitor profile is new, and on Linux a Chromium browser
+    // starting a new profile asks GNOME/KDE to unlock the login keyring; that prompt then
+    // sits in front of the kiosk window (seen on Ubuntu 24.04). The page stores no passwords.
+    let chromium = |exe: String| {
+        (exe, vec!["--kiosk".to_string(), "--no-first-run".into(), "--no-default-browser-check".into(), "--password-store=basic".into(), prof.clone(), "--app=".into()])
+    };
     let mut v = Vec::new();
     // A chosen browser first (any Chromium-family program, or anything that takes `--app=URL`).
     if let Some(exe) = std::env::var("IT_AI_MONITOR_BROWSER").ok().filter(|s| !s.trim().is_empty()) {
@@ -612,5 +617,14 @@ mod tests {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(kiosk_args(&a(&["--kiosk", "--app="]), "http://127.0.0.1:5/monitor/view?k=1"), a(&["--kiosk", "--app=http://127.0.0.1:5/monitor/view?k=1"]));
         assert_eq!(kiosk_args(&a(&["--kiosk", ""]), "http://x"), a(&["--kiosk", "http://x"]));
+    }
+
+    #[test]
+    fn chromium_kiosk_skips_the_keyring() {
+        for (exe, args) in kiosk_candidates() {
+            if args.iter().any(|x| x == "--app=") {
+                assert!(args.iter().any(|x| x == "--password-store=basic"), "{exe}: {args:?}");
+            }
+        }
     }
 }
