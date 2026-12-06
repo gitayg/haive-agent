@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 pub mod agents_cache;
+pub mod e2e;
 pub mod hc1;
 pub mod op;
 pub mod reply;
@@ -72,6 +73,11 @@ pub struct AgentInfo {
     pub port: u16,
     #[serde(default)]
     pub scheme: String,
+    /// E2E1 (e2e.rs): the device's ML-DSA-65 key and the hub's binding of it, hex.
+    #[serde(default)]
+    pub e2e_key: Option<String>,
+    #[serde(default)]
+    pub e2e_binding: Option<String>,
 }
 
 impl AgentInfo {
@@ -102,6 +108,10 @@ pub struct Controller {
     /// Who this controller acts as, sent to a device on the LAN-direct leg as
     /// `X-IT-AI-Actor` for its monitor mode (the relay leg gets it from the hub).
     actor: String,
+    /// End to end through the hub when there is no LAN route (e2e.rs).
+    e2e: e2e::E2e,
+    /// The hub's ML-DSA-65 key (`/m/pq`), which signs device-key bindings.
+    hub_key: tokio::sync::OnceCell<Option<Vec<u8>>>,
 }
 
 impl Controller {
@@ -116,7 +126,51 @@ impl Controller {
             routes: RouteCache::default(),
             agents: AgentsCache::default(),
             actor: String::new(),
+            e2e: e2e::E2e::default(),
+            hub_key: tokio::sync::OnceCell::new(),
         }
+    }
+
+    /// Replace the E2E1 settings (tests; a caller with its own key directory).
+    pub fn with_e2e(mut self, e: e2e::E2e) -> Self {
+        self.e2e = e;
+        self
+    }
+
+    /// The hub's ML-DSA-65 key from `/m/pq`. Over HC1 the answer comes from the hub whose key
+    /// the channel pinned; otherwise from the hub TLS vouched for. A failure is not cached.
+    async fn hub_key(&self) -> Option<Vec<u8>> {
+        self.hub_key
+            .get_or_try_init(|| async {
+                let v: serde_json::Value = self.client.get(format!("{}/m/pq", self.hub.trim_end_matches('/'))).send().await.map_err(|_| ())?.json().await.map_err(|_| ())?;
+                Ok::<_, ()>(v.get("key").and_then(|k| k.as_str()).and_then(it_ai_hc1::wire::unhex))
+            })
+            .await
+            .ok()
+            .and_then(|k| k.clone())
+    }
+
+    /// The device behind `target` as E2E1 trusts it, or None when it has no E2E1 (or the hub
+    /// has none). Err: a security refusal (a changed device key, a bad binding).
+    async fn e2e_device(&self, target: &str) -> Result<Option<e2e::Device>, String> {
+        if self.e2e.mode == e2e::Mode::Off {
+            return Ok(None);
+        }
+        let Some(relay_id) = target.strip_prefix("relay://") else { return Ok(None) };
+        let info = match self.agents.get(Instant::now()).and_then(|a| a.into_iter().find(|a| a.target() == target)) {
+            Some(i) => Some(i),
+            None => {
+                let all = self.agents().await.unwrap_or_default();
+                self.agents.put(Instant::now(), all.clone());
+                all.into_iter().find(|a| a.target() == target)
+            }
+        };
+        let Some(info) = info else { return Ok(None) };
+        if info.e2e_key.is_none() {
+            return Ok(None);
+        }
+        let hub_key = self.hub_key().await;
+        self.e2e.trust(relay_id, info.e2e_key.as_deref(), info.e2e_binding.as_deref(), hub_key.as_deref())
     }
 
     /// The name a device's monitor screen shows for this controller's direct calls.
@@ -284,6 +338,30 @@ impl Controller {
                     Err(_) => self.routes.demote(target),
                 }
             }
+        }
+        // No LAN route: end to end through the hub (e2e.rs), for an op the hub grants a
+        // capability for. A privileged op that needs a human (no capability) takes the relay,
+        // where the hub files the approval, as on the LAN.
+        match self.e2e_device(target).await {
+            Ok(Some(dev)) => {
+                let cap = match it_ai_cap::op_for(&op.path, op.json_body()) {
+                    Some((name, arg)) => self.mint_capability(target, name, &arg).await?,
+                    None => None,
+                };
+                if let Some(cap) = cap {
+                    match self.e2e.call(self, target, &dev, &op, &cap).await {
+                        Ok(r) => return Ok(r),
+                        Err(e2e::Failed::Refused(e)) => return Err(e),
+                        Err(e2e::Failed::NotSent(e) | e2e::Failed::Unknown(e)) if self.e2e.mode == e2e::Mode::Require => return Err(e),
+                        Err(_) => {}
+                    }
+                } else if self.e2e.mode == e2e::Mode::Require && it_ai_cap::op_for(&op.path, op.json_body()).is_none() {
+                    return Err(format!("HIVE_E2E=require: /{} has no end-to-end form; it would go through the hub in the clear", op.path));
+                }
+            }
+            Ok(None) if self.e2e.mode == e2e::Mode::Require => return Err(format!("HIVE_E2E=require: {target} has no end-to-end channel (agent 3.28.0+ on a hub 3.47.0+)")),
+            Ok(None) => {}
+            Err(e) => return Err(e),
         }
         self.send_relay(target, &op).await
     }

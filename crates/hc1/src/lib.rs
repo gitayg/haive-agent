@@ -9,6 +9,7 @@
 //! HTTP listener whose URL replaces the hub's, so every call the agent or the MCP already makes
 //! is sent through the channel unchanged.
 
+pub mod e2e;
 pub mod wire;
 mod forward;
 mod pins;

@@ -980,6 +980,22 @@ branch on the build):
 is built (Go's `GOFIPS140`), not on IT-AI; a self-hoster who needs FIPS end to end must put a
 FIPS-mode TLS terminator in front of the hub.
 
+## End-to-end channel to devices (3.28.0)
+
+With a hub 3.47.0 or newer, the MCP and `itai` reach a device that is not on their LAN through
+E2E1: the request is sealed end to end to the device (ML-KEM-768 + X25519, P-256 in FIPS builds,
+AES-256-GCM, both ends proving themselves with ML-DSA-65) and the hub relays it without being able
+to read it. The hub still authorizes every operation (it grants a per-operation capability after
+its tiers, deny-list and approvals, and the device enforces it), so it still sees what runs, but
+not the output, the files or the screens. Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 4.
+
+- Each device makes its key on first start (`.it-ai/device-mldsa.key`) and the hub vouches for it.
+  A controller pins each device's key on first use in `~/.it-ai/known-devices.json` and refuses a
+  device whose key changes; remove its line after a reinstall or re-enrollment.
+- `HIVE_E2E`: `prefer` (default), `require` (never fall back to the hub in the clear), `off`.
+- Operations that wait for a human's approval, and live screen and shell streams, still go
+  through the hub as before.
+
 ## Post-quantum channel to the hub (3.27.1)
 
 The agent, the MCP and `itai` now talk to a hub 3.45.0 or newer through HC1 (3.27.0 used a path

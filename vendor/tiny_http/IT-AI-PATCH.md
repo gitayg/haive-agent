@@ -1,6 +1,6 @@
 # tiny_http 0.12.0, patched for IT-AI
 
-Upstream 0.12.0 as published, with six changes, each marked `IT-AI patch` in the source:
+Upstream 0.12.0 as published, with seven changes, each marked `IT-AI patch` in the source:
 
 1. `src/util/equal_reader.rs`: dropping an unread body allocated a buffer the size of the
    declared remainder (`vec![0; remaining]`). One request claiming a huge `Content-Length`
@@ -48,3 +48,8 @@ round 0 ("only 4 of 8 tasks started") and the server test fails within 2 rounds 
 tests) and from the controller (`crates/direct`). The `rustc-serialize`
 dev-dependency was dropped (it no longer compiles). `tests/promptness.rs` `expect_continue`
 and `content_length_http10` fail on macOS on the unpatched crate too.
+
+7. `src/test.rs` `synthetic_request` (exported from `src/lib.rs`): a `Request` built in memory
+   with any remote address, body and response writer, as HTTP/1.0. E2E1 (`crates/agent/src/e2edev.rs`)
+   opens a sealed request and passes it to the same `handle()` a LAN request reaches, then seals
+   what was written. The same function is the hub's patch 6.

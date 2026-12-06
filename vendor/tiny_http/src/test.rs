@@ -126,3 +126,36 @@ impl TestRequest {
         self
     }
 }
+
+/// IT-AI patch (7): a request built in memory, for E2E1 (docs/PQ-CHANNEL.md section 4): the agent
+/// opens a sealed request and runs it through the same handler a LAN request reaches. The
+/// hub's copy of tiny_http carries the same function as its patch 6. HTTP/1.0, so the response the handler writes into `writer` is a
+/// status line, headers and the body to the end: no chunked encoding, no keep-alive.
+/// `Content-Length` is set from `body`; any `Transfer-Encoding`, `Expect` or `Content-Length`
+/// in `headers` is dropped.
+pub fn synthetic_request<W: std::io::Write + Send + 'static>(
+    method: Method,
+    path: String,
+    mut headers: Vec<Header>,
+    remote_addr: SocketAddr,
+    body: Vec<u8>,
+    writer: W,
+) -> Option<Request> {
+    headers.retain(|h| !(h.field.equiv("Transfer-Encoding") || h.field.equiv("Expect") || h.field.equiv("Content-Length")));
+    headers.push(Header {
+        field: HeaderField::from_str("Content-Length").ok()?,
+        value: AsciiString::from_ascii(body.len().to_string()).ok()?,
+    });
+    new_request(
+        false,
+        method,
+        path,
+        HTTPVersion::from((1, 0)),
+        headers,
+        Some(remote_addr),
+        std::io::Cursor::new(body),
+        writer,
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    )
+    .ok()
+}

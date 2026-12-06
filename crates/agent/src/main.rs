@@ -10,6 +10,7 @@ mod capture;
 mod cursor;
 mod config;
 mod discovery;
+mod e2edev;
 mod entryclean;
 mod entrytoken;
 mod h264;
@@ -758,6 +759,18 @@ fn main() {
         }
         if let (Some(v), Some(o)) = (http::hello_cap_algs(&algs), si.as_object_mut()) {
             o.insert("cap_algs".into(), v);
+        }
+        // E2E1 (e2edev.rs): this device's ML-DSA-65 identity, announced in every hello so the
+        // hub can bind it to this relay id for controllers.
+        match cred.file().parent().map(|d| e2edev::init(d, &rid)) {
+            Some(Ok(fp)) => {
+                println!("   e2e1: device key {fp}");
+                if let (Some(k), Some(o)) = (e2edev::public_hex(), si.as_object_mut()) {
+                    o.insert("e2e_key".into(), serde_json::json!(k));
+                }
+            }
+            Some(Err(e)) => eprintln!("warn: e2e1: {e}; end-to-end sessions are refused"),
+            None => {}
         }
         // LAN-direct: get a hub-signed leaf cert (SANs = our LAN IPs + a stable
         // name) so a same-LAN controller can validate a direct connection to us

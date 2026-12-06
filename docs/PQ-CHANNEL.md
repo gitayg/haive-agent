@@ -143,33 +143,54 @@ from clients new enough to speak HC1, with a dashboard list of devices still on 
 
 ## 4. E2E1 — controller ↔ device
 
-Authorised by the hub, readable only by the two ends.
+Authorised by the hub, readable only by the two ends. Shipped in agent 3.28.0 and hub 3.47.0
+(protocol: `crates/hc1/src/e2e.rs`; device: `crates/agent/src/e2edev.rs`; controller:
+`crates/direct/src/e2e.rs`; hub: `crates/hub/src/hc1/e2e.rs`).
 
-Open, through the hub (as the op `e2e-open`, inside HC1 on both hub legs):
+**Keys.** The device makes an ML-DSA-65 key on first start (`.it-ai/device-mldsa.key`, 0600) and
+announces it in every hello (`e2e_key`). The hub lists it in `/m/agents` with `e2e_binding` =
+ML-DSA(hub, `"itai/e2e1/binding"` || len-prefixed(relay_id, key)). A controller checks the binding
+against the hub key (`/m/pq`, inside HC1) and pins the device key on first use in
+`~/.it-ai/known-devices.json`; a changed key is refused until its line is removed. The controller's
+own key is `~/.it-ai/controller-mldsa.key` (0600), made on first use.
+
+Open, `POST /m/e2e/open?target=relay://…` (inside HC1 on the controller's leg):
 
 ```
-controller → hub: {device, kem_pk, ecdh_pk, nonce_c, ctl_key_fp,
-                   sig_c = ML-DSA(controller, "itai/e2e1/open" || th_partial)}
-hub: authorises (token scope, owner, device), attaches
-     cap = ML-DSA(hub, {device, ctl_key_fp, kem_pk hash, exp: +10 min, mode, policy_version})
-hub → device (relay): the above + cap
-device → hub → controller: {session_id, kem_ct, ecdh_pk_d, nonce_d,
-                   sig_d = ML-DSA(device, "itai/e2e1/accept" || th)}
+controller: {v:1, suite, relay_id, ctl_key, kem_pk, ecdh_pk, nonce,
+             sig_c = ML-DSA(controller, "itai/e2e1/open" || SHA-384(T1))}
+            T1 = len-prefixed("itai/e2e1/v1", suite, relay_id, ctl_key, kem_pk, ecdh_pk_c, nonce_c)
+hub:        the /m preamble's token, owner and tier checks, then adds
+            cap = {v:1, relay_id, ctl_fp, kem_pk_sha256, exp: +10 min, mode},
+            cap_sig = ML-DSA(hub, "itai/e2e1/cap" || cap); relays it to the device's /e2e/v1/open
+device:     checks cap_sig against the hub key it holds, every cap field, and sig_c; answers
+            {sid, kem_ct, ecdh_pk, nonce, cap, cap_sig,
+             sig_d = ML-DSA(device, "itai/e2e1/accept" || SHA-384(T1 fields, cap, cap_sig, sid,
+                                                              kem_ct, ecdh_pk_d, nonce_d, device_key))}
+controller: checks sig_d against the pinned device key; keys per section 1 with chan "e2e1".
 ```
 
-The device checks `cap` (hub key) and `sig_c` (the controller key the hub registered); the
-controller checks `sig_d` against its pinned device key. Keys per section 1.
+Each operation is then `POST /m/e2e/call?target=…&sid=…` with HC1's framing (counter || sealed
+`{m, p, h} + body`), relayed by the hub to the device's `/e2e/v1/call` as an opaque blob. The
+device keeps a session an hour (at most 256); an unknown or failed one answers `401 e2e-session`
+and the controller opens a new one once.
 
-Then each operation is one sealed message `{method, path_and_query, body}` from the controller and a
-sealed response from the device, relayed by the hub as an opaque blob with plaintext metadata:
-`{session_id, counter, size, op_class}`. `op_class` (`read` / `change` / `privileged-request` /
-`stream`) is declared by the controller and re-checked by the device, which refuses a mismatch,
-so the hub can rate-limit and show activity without reading content.
+**What is inside.** Exactly LAN-direct's request: the agent's own path, query and body, with the
+hub's per-operation capability (`/m/capability`) in its header. The device runs it through the
+same handler as a LAN request, from a non-loopback address (TEST-NET-1), so the capability gate
+applies; the session stands in for the LAN token. Only the agent's privileged endpoints are
+reachable, and not the endless streams (`/stream`, `/camstream`) or the channel itself. So in
+`hub-readable` the hub still decides what runs (it sees the operation and its argument when it
+mints the capability: the command line, the path) but never the output, file bytes or screens.
+An operation the hub will not grant a capability for (one that needs a human's approval) goes
+through the relay, where the approval is filed, as on the LAN.
 
-LAN-direct: the same sealed messages are sent straight to the agent's listener (`POST /e2e/v1`),
-whose TLS already uses the ML-DSA LAN certificate. A session is not tied to a route.
+**Routing.** A controller uses LAN-direct when it can, else E2E1 for a device that has it, else
+the relay. `HIVE_E2E`: `prefer` (default), `require` (no relay fallback: an operation with no
+end-to-end form, or a device without E2E1, is an error), `off`.
 
-Streams (screen, shell, jobs logs): one AEAD message per frame/chunk, same counters.
+Still to come: streams (screen, shell, job logs) as one sealed message per frame, the same sealed
+messages straight to the LAN listener, and the controller-key registration against MCP tokens.
 
 ## 5. Governance: `hub-readable` (default)
 
@@ -278,6 +299,11 @@ criterion to the setting and the evidence export.
 - Credentials must travel inside the channel. A token that a proxy adds to the outer request
   (`Authorization: Bearer`) is not seen by the inner request, so a controller that relies on one
   gets 401s through HC1; such a setup must run with `HIVE_PQ=off` (or carry the token itself).
+- E2E1 on loopback (hub 3.47.0, agent 3.28.0 builds, HC1 off on every leg so a tap could read
+  the hub's traffic byte for byte, LAN listener off): `itai exec` of `cat secret.txt`, `itai put`
+  and `itai get` of 1.8 MB went through `/m/e2e/open` and `/m/e2e/call`; the command's output and
+  the file's bytes never appeared on the wire, the command line only in `/m/capability`. A
+  changed device key was refused; `HIVE_E2E=off` used the relay.
 - An agent whose pinned key differs from the hub's refuses (`hub key changed`) and never
   reaches the relay; an older hub (hello answers 404) falls back to plain only with no pin.
 - `cargo check -p it-ai-agent --features fips` builds the channel on the FIPS module.
@@ -290,7 +316,8 @@ criterion to the setting and the evidence export.
    service-indicator tests for each.
 2. **HC1** in the hub, agent relay, `crates/direct` (MCP, `itai`): `prefer` done 2026-12-06
    (agent 3.27.1, hub 3.45.0); the hub-side `require` policy next.
-3. **Device identity keys + E2E1** for request/response ops and LAN-direct.
+3. **Device identity keys + E2E1** for request/response ops: done 2026-12-06 (agent 3.28.0, hub
+   3.47.0); the hub-side `require` policy for HC1 shipped in hub 3.46.0.
 4. **strict:** signed policy, shared classifier with conformance vectors, sealed approvals with
    `itai approvals`, sealed hash-chained audit with `itai audit export`.
 5. **Streams** (screen, shell, job logs), key rotation, `docs/SOC2-CONTROLS.md`, dashboard views.

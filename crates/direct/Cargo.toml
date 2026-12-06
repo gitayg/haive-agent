@@ -8,6 +8,7 @@ license.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider", "multipart"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+http = "1"
 tokio = { version = "1", features = ["sync", "time"] }
 it-ai-cap = { path = "../cap" }
 # The TLS crypto provider: aws-lc-rs, for the hybrid post-quantum key exchange (README: Post-quantum TLS),

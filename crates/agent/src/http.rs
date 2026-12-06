@@ -88,6 +88,11 @@ pub fn hello_cap_algs(algs: &[&'static str]) -> Option<serde_json::Value> {
 
 /// Store the capability keys the startup fetches returned (hex, as the hub serves
 /// them). Returns the algorithms now held; empty means none was usable.
+/// The hub's ML-DSA-65 key, as fetched at startup (it is also the hub's HC1 and E2E1 key).
+pub fn hub_mldsa_key() -> Option<Vec<u8>> {
+    CAP_KEYS.get().and_then(|k| k.mldsa65.clone())
+}
+
 pub fn set_capability_keys(relay_id: &str, ed25519_hex: Option<&str>, mldsa65_hex: Option<&str>) -> Vec<&'static str> {
     let keys = CapKeys::new(relay_id, ed25519_hex, mldsa65_hex);
     let algs = keys.algs();
@@ -520,6 +525,8 @@ fn privileged_path(path: &str) -> bool {
             | "/jobs/list"
             | "/monitor"
             | "/monitor/note"
+            | "/e2e/v1/open"
+            | "/e2e/v1/call"
     ) || path.starts_with("/shell/")
         || path.starts_with("/vpn/")
 }
@@ -532,8 +539,16 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
     // surface. A LAN-only agent (no relay enrollment, so no token to present)
     // keeps the old behaviour so local dev is not broken.
     let is_local = req.remote_addr().map(|a| a.ip().is_loopback()).unwrap_or(false);
+    // An E2E1 inner request (e2edev.rs): its session was opened on the hub's signed permission,
+    // so it needs no LAN token, but it reaches only the privileged endpoints, every one of which
+    // the LAN-direct capability gate below checks (it is not loopback).
+    let e2e_inner = crate::e2edev::is_inner(req.remote_addr());
+    if e2e_inner && (!privileged_path(&path) || cfg.direct_token.is_empty()) {
+        let _ = req.respond(Response::from_string(format!("{path} is not reachable over E2E1")).with_status_code(403));
+        return;
+    }
     let local_exempt = is_local && (cfg.direct_token.is_empty() || !privileged_path(&path));
-    if !local_exempt && !authorized(&req, cfg) {
+    if !local_exempt && !e2e_inner && !authorized(&req, cfg) {
         let _ = req.respond(
             Response::from_string("Authentication required")
                 .with_status_code(401)
@@ -578,6 +593,8 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
     let via_relay = req.headers().iter().any(|h| h.field.equiv(crate::monitor::VIA_HEADER) && h.value.as_str() == "relay");
     crate::monitor::set_via(if via_relay {
         "hub relay".to_string()
+    } else if crate::e2edev::is_inner(req.remote_addr()) {
+        "end-to-end (E2E1) through the hub".to_string()
     } else if !is_local {
         format!("LAN-direct from {}", req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default())
     } else {
@@ -662,6 +679,11 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
                 Some(v) => json_resp(&v, 200),
                 None => json_resp(&serde_json::json!({"ok": false}), 403),
             }
+        }
+        (Method::Post, "/e2e/v1/open") => crate::e2edev::open_ep(&mut req, hub_mldsa_key()),
+        (Method::Post, "/e2e/v1/call") => {
+            let sid = query_val(&url, "sid").unwrap_or_default();
+            crate::e2edev::call_ep(&mut req, &sid, |inner| handle(inner, cfg, tx))
         }
         (Method::Get, "/wol") => wol_ep(&url),
         (Method::Post, "/schedule/add") => {
