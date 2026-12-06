@@ -150,16 +150,33 @@ fn a_bad_signature_is_refused() {
     assert!(matches!(c.connect(), Err(Error::BadHello(_))));
 }
 
-#[test]
-fn an_older_hub_is_reported_as_not_supported() {
+fn answering(status: u16, body: &'static str) -> String {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let url = format!("http://{}", server.server_addr().to_ip().unwrap());
     std::thread::spawn(move || {
         while let Ok(r) = server.recv() {
-            let _ = r.respond(tiny_http::Response::from_string("not found").with_status_code(404));
+            let _ = r.respond(tiny_http::Response::from_string(body).with_status_code(status));
         }
     });
-    assert_eq!(Client::new(&url, "agent", Pins::new(None, Some(tmp())), None).connect(), Err(Error::NotSupported));
+    url
+}
+
+#[test]
+fn an_older_hub_is_reported_as_not_supported() {
+    // An old hub (404), a proxy that wants its own credential first (401, AppCrane's JSON), a
+    // redirect, a page that is not JSON: none of them is a hub speaking HC1.
+    for (status, body) in [(404, "not found"), (401, r#"{"error":{"code":"INVALID_TOKEN"}}"#), (403, "no"), (308, ""), (200, "<html>login</html>")] {
+        let url = answering(status, body);
+        assert_eq!(Client::new(&url, "agent", Pins::new(None, Some(tmp())), None).connect(), Err(Error::NotSupported), "{status}");
+    }
+    // Transient answers are not taken for "no HC1": the client retries instead of downgrading.
+    for status in [429, 500, 502, 503] {
+        let url = answering(status, "later");
+        assert!(matches!(Client::new(&url, "agent", Pins::new(None, Some(tmp())), None).connect(), Err(Error::Transport(_))), "{status}");
+    }
+    // JSON that claims to be a hello and is not one is refused, not downgraded.
+    let url = answering(200, r#"{"sid":"zz"}"#);
+    assert!(matches!(Client::new(&url, "agent", Pins::new(None, Some(tmp())), None).connect(), Err(Error::BadHello(_))));
 }
 
 #[test]

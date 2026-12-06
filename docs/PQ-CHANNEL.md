@@ -91,9 +91,9 @@ unrecoverable by design — the key ceremony (section 9) requires two offline co
 
 Carried inside the existing TLS (which still gives the hybrid key exchange on the outer hop), so it
 needs no change to AppCrane or Caddy, and it also covers the Caddy → hub hop inside the host.
-Shipped in agent 3.27.0 and hub 3.45.0 (`crates/hc1` here, `crates/hub/src/hc1.rs` in the hub).
+Shipped in agent 3.27.1 and hub 3.45.0 (`crates/hc1` here, `crates/hub/src/hc1.rs` in the hub).
 
-Handshake, `POST /pq/v1/hello` (unauthenticated; 240 a minute per caller, then 429). JSON, binary
+Handshake, `POST /m/pq/v1/hello` (unauthenticated; 240 a minute per caller, then 429). JSON, binary
 fields in hex:
 
 ```
@@ -110,7 +110,7 @@ trusts anything else, then the signature, then derives keys (section 1). The hub
 session in memory (at most 20 000, 24 h each, oldest evicted); a lost session gives `401
 pq-session` and the client re-handshakes once (the request had not run).
 
-Every later request is `POST /pq/v1/call`, header `X-IT-AI-PQ: <sid>`, body `u64 counter (BE) ||
+Every later request is `POST /m/pq/v1/call`, header `X-IT-AI-PQ: <sid>`, body `u64 counter (BE) ||
 sealed`. The plaintext is `u32 meta length || meta JSON || body`, meta `{method, path, headers}`
 on the way in and `{status, headers}` on the way out; AAD `req` / `resp`. One request at a time
 per session; a client keeps a pool of up to 16. The hub opens it and replays it, in memory, into
@@ -119,7 +119,7 @@ the same handler the plaintext request reaches, with the outer caller's address 
 `/m/`, `/relay/`, `/xfer/` and `/files/` are reachable this way; `X-Forwarded-*`, `X-Real-IP`,
 `X-AppCrane-*` and `Cookie` headers inside the channel are dropped. Requests up to 110 MiB,
 responses up to 128 MiB. The URL, the `mtok` query parameter, the relay credential and every
-body are inside the channel: Caddy and its logs see only `/pq/v1/call` and sizes.
+body are inside the channel: Caddy and its logs see only `/m/pq/v1/call` and sizes.
 
 Clients put a loopback forwarder (`127.0.0.1:<random port>/hc1-<random>`) in front of the hub
 and use its URL where they used the hub's, so no caller changed. The agent moves its relay
@@ -132,8 +132,10 @@ in `hub-keys.json` (`~/.it-ai/` for the MCP and `itai`, the agent's own `.it-ai/
 agent). A different key is refused (`hub key changed`).
 
 **Enforcement.** `HIVE_PQ` per client: `prefer` (the default: HC1 when the hub has it, plain
-HTTPS only for a hub that answers the hello with 404 and has **no** pin, so a pinned hub that
-"loses" HC1 is refused as a downgrade), `require` (refuse plain), `off`. A hub that cannot be
+HTTPS only for a hub whose hello answer is not HC1 (401, 403, 404, 405, a redirect, a page that is
+not JSON) and that has **no** pin, so a pinned hub that "loses" HC1 is refused as a downgrade),
+`require` (refuse plain), `off`. 429 and 5xx are transient, never a reason to fall back. JSON that
+fails the hello's checks is refused outright. A hub that cannot be
 reached at startup still gets the forwarder, so a network blip is never a downgrade. The MCP and
 `itai` exit on a refusal; the agent stays up, refuses every call, and logs why until it is fixed.
 Still to come: the hub's policy `"hc1": "require"`, refusing plaintext `/m` and `/relay` calls
@@ -261,10 +263,14 @@ criterion to the setting and the evidence export.
 
 ## Facts confirmed (2026-12-06, phase 2, HC1)
 
-- End to end on loopback (hub 3.45.0 and agent 3.27.0 builds, a logging TCP tap between them
+- End to end on loopback (hub 3.45.0 and agent 3.27.1 builds, a logging TCP tap between them
   and the hub): enrollment, the relay long-poll, `itai list`/`exec`/`put`/`get` (3 MB and 30 MB,
   sha256 equal) and the MCP's `push_file` of 30 MB "via hub" (the device pulling every part)
-  put only `POST /pq/v1/hello` and `POST /pq/v1/call` on the wire.
+  put only `POST /m/pq/v1/hello` and `POST /m/pq/v1/call` on the wire.
+- The endpoints live under `/m/` because AppCrane's proxy passes only known prefixes to the hub:
+  on the sandbox, `POST /pq/v1/hello` got AppCrane's own `401 {"error":{"code":"INVALID_TOKEN"…}}`
+  while `/m/…` and `/relay/…` reached the hub. Agent 3.27.0 used `/pq/v1/…` and treated that 401 as
+  "unreachable"; do not use 3.27.0.
 - An agent whose pinned key differs from the hub's refuses (`hub key changed`) and never
   reaches the relay; an older hub (hello answers 404) falls back to plain only with no pin.
 - `cargo check -p it-ai-agent --features fips` builds the channel on the FIPS module.
@@ -276,7 +282,7 @@ criterion to the setting and the evidence export.
    schedule, sealed messages with counters, ML-DSA-65 sign, `apr1` sealing to a KEM key; FIPS
    service-indicator tests for each.
 2. **HC1** in the hub, agent relay, `crates/direct` (MCP, `itai`): `prefer` done 2026-12-06
-   (agent 3.27.0, hub 3.45.0); the hub-side `require` policy next.
+   (agent 3.27.1, hub 3.45.0); the hub-side `require` policy next.
 3. **Device identity keys + E2E1** for request/response ops and LAN-direct.
 4. **strict:** signed policy, shared classifier with conformance vectors, sealed approvals with
    `itai approvals`, sealed hash-chained audit with `itai audit export`.

@@ -980,13 +980,14 @@ branch on the build):
 is built (Go's `GOFIPS140`), not on IT-AI; a self-hoster who needs FIPS end to end must put a
 FIPS-mode TLS terminator in front of the hub.
 
-## Post-quantum channel to the hub (3.27.0)
+## Post-quantum channel to the hub (3.27.1)
 
-The agent, the MCP and `itai` now talk to a hub 3.45.0 or newer through HC1, a channel inside
+The agent, the MCP and `itai` now talk to a hub 3.45.0 or newer through HC1 (3.27.0 used a path
+the hub's proxy does not pass on; use 3.27.1), a channel inside
 TLS that uses only post-quantum or hybrid cryptography: ML-KEM-768 + X25519 key exchange (P-256
 in the FIPS build), HKDF-SHA-384, AES-256-GCM, and the hub's ML-DSA-65 key to prove it is the
 hub. Relay polls, replies, file transfers, approvals and every `/m` call ride in it; the proxy
-in front of the hub sees only `/pq/v1/call` and sizes. Design and wire format:
+in front of the hub sees only `/m/pq/v1/call` and sizes. Design and wire format:
 [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md).
 
 - **Hub key pinning.** The hub's key is pinned the first time it is seen, in `hub-keys.json`

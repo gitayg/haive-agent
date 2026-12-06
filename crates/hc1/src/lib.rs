@@ -161,12 +161,20 @@ impl Client {
             "ecdh_pk": it_ai_crypto::hex(&init.ecdh_pk), "nonce": it_ai_crypto::hex(&nonce), "kind": self.kind,
         });
         let resp = match self.http.post(&format!("{}{}", self.hub, wire::HELLO_PATH)).set("Content-Type", "application/json").set("X-IT-AI-Client", &self.kind).send_string(&body.to_string()) {
+            // A redirect is not followed (redirects(0)): the hello names this hub, not another.
+            Ok(r) if r.status() != 200 => return Err(Error::NotSupported),
             Ok(r) => r,
-            Err(ureq::Error::Status(404 | 405, _)) => return Err(Error::NotSupported),
+            // What a hub without HC1, or a proxy in front of it, answers for a path it does not
+            // know: 404, or 401/403 where it wants a credential first. Rate limits and server
+            // errors are transient, not an answer.
+            Err(ureq::Error::Status(401 | 403 | 404 | 405 | 410 | 501, _)) => return Err(Error::NotSupported),
             Err(ureq::Error::Status(code, r)) => return Err(Error::Transport(format!("hello: HTTP {code}: {}", r.into_string().unwrap_or_default().chars().take(200).collect::<String>()))),
             Err(e) => return Err(Error::Transport(format!("hello: {e}"))),
         };
-        let v: serde_json::Value = serde_json::from_str(&resp.into_string().map_err(|e| Error::BadHello(e.to_string()))?).map_err(|e| Error::BadHello(e.to_string()))?;
+        let text = resp.into_string().map_err(|e| Error::Transport(format!("hello: {e}")))?;
+        // A 200 that is not JSON (a dashboard page, a captive portal) is not an HC1 hub either.
+        // JSON that then fails a check below is a hub that claims HC1 and gets it wrong: refused.
+        let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| Error::NotSupported)?;
         let field = |k: &str| v.get(k).and_then(|x| x.as_str()).and_then(wire::unhex).ok_or_else(|| Error::BadHello(format!("missing or bad {k}")));
         let (sid, kem_ct, ecdh_h, nonce_h, hub_key, sig) = (field("sid")?, field("kem_ct")?, field("ecdh_pk")?, field("nonce")?, field("hub_key")?, field("sig")?);
         let offered = pq::fingerprint(&hub_key);

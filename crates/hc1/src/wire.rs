@@ -4,7 +4,7 @@
 // HC1 wire format, docs/PQ-CHANNEL.md section 3. Shared byte-for-byte with the hub
 // (HaiveControl crates/hub/src/hc1/wire.rs); the vectors in tests.rs pin it on both sides.
 //
-// Hello: JSON over `POST /pq/v1/hello`, binary fields in lowercase hex.
+// Hello: JSON over `POST /m/pq/v1/hello`, binary fields in lowercase hex.
 //   request  {"v":1,"suite":<id>,"kem_pk","ecdh_pk","nonce","kind"}
 //   response {"sid","kem_ct","ecdh_pk","nonce","hub_key","sig"}
 // Transcript: each field length-prefixed (u32 big-endian), in this order:
@@ -12,13 +12,13 @@
 //   sid, kem_ct, ecdh_pk(hub), nonce(hub), hub_key
 // sig = ML-DSA-65(hub, "itai/hc1/hello" || SHA-384(transcript)).
 //
-// Call: `POST /pq/v1/call`, header `X-IT-AI-PQ: <sid hex>`, body = counter (u64 BE) || sealed.
+// Call: `POST /m/pq/v1/call`, header `X-IT-AI-PQ: <sid hex>`, body = counter (u64 BE) || sealed.
 // Sealed plaintext = meta length (u32 BE) || meta JSON || body bytes, AAD header "req" / "resp".
 //   request meta  {"m": method, "p": path and query, "h": [[name, value], ...]}
 //   response meta {"s": status, "h": [[name, value], ...]}
 
-pub const HELLO_PATH: &str = "/pq/v1/hello";
-pub const CALL_PATH: &str = "/pq/v1/call";
+pub const HELLO_PATH: &str = "/m/pq/v1/hello";
+pub const CALL_PATH: &str = "/m/pq/v1/call";
 pub const SESSION_HEADER: &str = "X-IT-AI-PQ";
 /// The answer (outer status 401, this body) for a session the hub no longer holds: the request
 /// was not run, so the client may re-handshake and send it again.
