@@ -271,6 +271,13 @@ criterion to the setting and the evidence export.
   on the sandbox, `POST /pq/v1/hello` got AppCrane's own `401 {"error":{"code":"INVALID_TOKEN"…}}`
   while `/m/…` and `/relay/…` reached the hub. Agent 3.27.0 used `/pq/v1/…` and treated that 401 as
   "unreachable"; do not use 3.27.0.
+- Live, 2026-12-06: sandbox hub 3.45.0 serves `GET /m/pq` (fingerprint `bbe0:98f6:…:0857`); barak's
+  agent auto-updated to 3.27.1 within two minutes, pinned that same fingerprint, and its relay runs
+  through the forwarder. Exec and a 24 MB `push_file` (the device pulling each part over HC1)
+  worked, sha256 equal.
+- Credentials must travel inside the channel. A token that a proxy adds to the outer request
+  (`Authorization: Bearer`) is not seen by the inner request, so a controller that relies on one
+  gets 401s through HC1; such a setup must run with `HIVE_PQ=off` (or carry the token itself).
 - An agent whose pinned key differs from the hub's refuses (`hub key changed`) and never
   reaches the relay; an older hub (hello answers 404) falls back to plain only with no pin.
 - `cargo check -p it-ai-agent --features fips` builds the channel on the FIPS module.
