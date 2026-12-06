@@ -137,10 +137,17 @@ impl Controller {
         &self.client
     }
 
-    /// Build a hub `/m` URL: `{hub}/m/{action}?mtok=…&owner=…[&extra]`.
+    /// Build a hub `/m` URL: `{hub}/m/{action}?mtok=…&owner=…[&extra]`. With no token
+    /// (HIVE_MCP_TOKEN unset) `mtok` is left out, so a token sent as
+    /// `Authorization: Bearer` (hub 3.43.2+; e.g. one a proxy adds) is the one used:
+    /// the hub ignores the header when the URL names an `mtok`, even an empty one.
     pub fn hub_url(&self, action: &str, extra: &str) -> String {
         let base = self.hub.trim_end_matches('/');
-        let mut u = format!("{base}/m/{action}?mtok={}&owner={}", urlencode(&self.mtok), urlencode(&self.owner));
+        let mut u = if self.mtok.is_empty() {
+            format!("{base}/m/{action}?owner={}", urlencode(&self.owner))
+        } else {
+            format!("{base}/m/{action}?mtok={}&owner={}", urlencode(&self.mtok), urlencode(&self.owner))
+        };
         if !extra.is_empty() {
             u.push('&');
             u.push_str(extra);

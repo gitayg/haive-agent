@@ -980,6 +980,12 @@ branch on the build):
 is built (Go's `GOFIPS140`), not on IT-AI; a self-hoster who needs FIPS end to end must put a
 FIPS-mode TLS terminator in front of the hub.
 
+## MCP: hub token as a Bearer header (3.26.5)
+
+With `HIVE_MCP_TOKEN` unset, `it-ai-mcp` no longer puts an empty `mtok=` in its hub URLs, so a
+token sent as `Authorization: Bearer` (hub 3.43.2+), for example one a proxy adds, is used.
+Before, the hub saw the empty `mtok` and ignored the header.
+
 ## Monitor window on Linux uses Firefox first (3.26.4)
 
 On Linux the monitor opens in Firefox, which the common desktops ship, so it never needs a

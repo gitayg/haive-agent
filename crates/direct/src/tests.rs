@@ -347,3 +347,11 @@ async fn the_controller_and_an_older_hub_use_ecdsa() {
         assert_eq!(hub.hits("/m/ca-mldsa").len(), 1);
     }
 }
+
+#[test]
+fn hub_url_leaves_out_an_empty_token_so_a_bearer_header_is_used() {
+    install_crypto_provider();
+    let c = |t: &str| Controller::new("https://hub".into(), t.into(), "o".into(), reqwest::Client::new());
+    assert_eq!(c("").hub_url("agents", ""), "https://hub/m/agents?owner=o");
+    assert_eq!(c("mtk_1").hub_url("agents", "x=1"), "https://hub/m/agents?mtok=mtk_1&owner=o&x=1");
+}
