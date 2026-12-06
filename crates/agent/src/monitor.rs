@@ -86,6 +86,8 @@ struct State {
     load: serde_json::Value,
     /// The person at the device closed it; cleared when an agent turns it on again.
     closed_by_person: bool,
+    /// When the window last fetched events: proof the page is up and drawing.
+    seen: Option<Instant>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -272,6 +274,7 @@ pub fn events_json(key: &str, after: u64) -> Option<serde_json::Value> {
         if s.key.is_empty() || !ct_eq(key, &s.key) {
             return None;
         }
+        s.seen = Some(Instant::now());
         let ev: Vec<serde_json::Value> = s
             .events
             .iter()
@@ -323,7 +326,7 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
     let already = with(|s| s.on && s.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))));
     if already {
         record(actor, "agent", "is also watching (monitor mode was already on)", "", None, Duration::ZERO);
-        return Ok("monitor mode already on".into());
+        return Ok(format!("monitor mode already on; {}", window_status(with(|s| s.seen.map(|t| t.elapsed())))));
     }
     let key = it_ai_crypto::random_bytes::<16>().map_err(|e| e.to_string())?.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let url = format!("http://127.0.0.1:{port}/monitor/view?k={key}");
@@ -332,6 +335,7 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
         s.on = true;
         s.closed_by_person = false;
         s.key = key.clone();
+        s.seen = None;
         !was
     });
     if start_sampler {
@@ -347,6 +351,18 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
             with(|s| s.on = false);
             Err(e)
         }
+    }
+}
+
+/// What the agent knows of the window, for an agent that asks again: the page polls
+/// every second or so, so a recent poll means it is up; none means the browser is
+/// blocked (a dialog in front of it) or not drawing. The browser's own output is in
+/// ~/.it-ai/monitor-browser.log.
+pub fn window_status(seen: Option<Duration>) -> String {
+    match seen {
+        Some(d) if d < Duration::from_secs(10) => "the window is showing it".into(),
+        Some(d) => format!("the window stopped refreshing {}s ago (closed, or the browser hung)", d.as_secs()),
+        None => "the window has not loaded the page (a dialog may be in front of the browser, or it is not drawing; see ~/.it-ai/monitor-browser.log)".into(),
     }
 }
 
@@ -390,8 +406,16 @@ fn kiosk_candidates() -> Vec<(String, Vec<String>)> {
     // --password-store=basic: the monitor profile is new, and on Linux a Chromium browser
     // starting a new profile asks GNOME/KDE to unlock the login keyring; that prompt then
     // sits in front of the kiosk window (seen on Ubuntu 24.04). The page stores no passwords.
+    // --disable-gpu (Linux): on Ubuntu 24.04 Wayland the kiosk Chrome opened as a blank
+    // white window with its GPU process up; the monitor is a text page, so software
+    // drawing costs nothing and avoids the driver path.
     let chromium = |exe: String| {
-        (exe, vec!["--kiosk".to_string(), "--no-first-run".into(), "--no-default-browser-check".into(), "--password-store=basic".into(), prof.clone(), "--app=".into()])
+        let mut a = vec!["--kiosk".to_string(), "--no-first-run".into(), "--no-default-browser-check".into(), "--password-store=basic".into()];
+        if cfg!(all(unix, not(target_os = "macos"))) {
+            a.push("--disable-gpu".into());
+        }
+        a.extend([prof.clone(), "--app=".into()]);
+        (exe, a)
     };
     let mut v = Vec::new();
     // A chosen browser first (any Chromium-family program, or anything that takes `--app=URL`).
@@ -421,12 +445,23 @@ fn kiosk_candidates() -> Vec<(String, Vec<String>)> {
                 v.push(chromium(format!("{dir}/{exe}")));
             }
         }
-        let ff = std::path::Path::new(&crate::persistence::home()).join(".it-ai").join("monitor-firefox");
+        let home = crate::persistence::home();
+        let ff = firefox_profile(&home, std::path::Path::new("/snap/firefox").is_dir());
         for dir in ["/usr/bin", "/usr/local/bin", "/snap/bin"] {
-            v.push((format!("{dir}/firefox"), vec!["--kiosk".into(), "--no-remote".into(), "--profile".into(), ff.display().to_string(), String::new()]));
+            v.push((format!("{dir}/firefox"), vec!["--kiosk".into(), "--no-remote".into(), "--profile".into(), ff.clone(), String::new()]));
         }
     }
     v
+}
+
+/// Where the kiosk Firefox keeps its profile. Ubuntu ships Firefox as a snap (even
+/// /usr/bin/firefox only starts the snap), and snap confinement denies hidden folders
+/// in home such as ~/.it-ai: Firefox then cannot load the profile and no window opens.
+/// The snap may write ~/snap/firefox/common, so the profile goes there.
+pub fn firefox_profile(home: &str, snap: bool) -> String {
+    let h = std::path::Path::new(home);
+    let p = if snap { h.join("snap").join("firefox").join("common").join("it-ai-monitor") } else { h.join(".it-ai").join("monitor-firefox") };
+    p.display().to_string()
 }
 
 /// The argv for one candidate: the last arg is the URL's prefix (`--app=` or empty).
@@ -435,6 +470,19 @@ pub fn kiosk_args(base: &[String], url: &str) -> Vec<String> {
     let last = a.pop().unwrap_or_default();
     a.push(format!("{last}{url}"));
     a
+}
+
+/// True when `c` ended with a failure within ~3 s of starting. A launcher that hands
+/// off to a running browser and exits 0 is not a failure.
+fn exited_early(c: &mut std::process::Child) -> bool {
+    for _ in 0..30 {
+        match c.try_wait() {
+            Ok(Some(st)) => return !st.success(),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 fn open_window(url: &str) -> Result<(Option<std::process::Child>, &'static str), String> {
@@ -447,7 +495,16 @@ fn open_window(url: &str) -> Result<(Option<std::process::Child>, &'static str),
                 let _ = std::fs::create_dir_all(dir);
             }
         }
-        if let Ok(c) = std::process::Command::new(&exe).args(kiosk_args(&base, url)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+        // The browser's own output, for when the window does not show (one launch per file).
+        let log = std::fs::File::create(std::path::Path::new(&crate::persistence::home()).join(".it-ai").join("monitor-browser.log"))
+            .map(std::process::Stdio::from)
+            .unwrap_or_else(|_| std::process::Stdio::null());
+        if let Ok(mut c) = std::process::Command::new(&exe).args(kiosk_args(&base, url)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(log).spawn() {
+            // A browser that cannot open (no display, a profile it may not use) exits
+            // within moments: try the next one instead of reporting a window nobody sees.
+            if exited_early(&mut c) {
+                continue;
+            }
             return Ok((Some(c), "full screen"));
         }
     }
@@ -617,6 +674,28 @@ mod tests {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(kiosk_args(&a(&["--kiosk", "--app="]), "http://127.0.0.1:5/monitor/view?k=1"), a(&["--kiosk", "--app=http://127.0.0.1:5/monitor/view?k=1"]));
         assert_eq!(kiosk_args(&a(&["--kiosk", ""]), "http://x"), a(&["--kiosk", "http://x"]));
+    }
+
+    #[test]
+    fn window_status_says_whether_the_page_is_up() {
+        assert!(window_status(Some(Duration::from_secs(1))).contains("showing"));
+        assert!(window_status(Some(Duration::from_secs(40))).contains("40s"));
+        assert!(window_status(None).contains("has not loaded"));
+    }
+
+    #[test]
+    fn snap_firefox_profile_is_not_hidden() {
+        assert_eq!(firefox_profile("/home/u", true), "/home/u/snap/firefox/common/it-ai-monitor");
+        assert_eq!(firefox_profile("/home/u", false), "/home/u/.it-ai/monitor-firefox");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_browser_that_fails_at_once_is_skipped() {
+        let mut bad = std::process::Command::new("sh").args(["-c", "exit 1"]).spawn().unwrap();
+        assert!(exited_early(&mut bad));
+        let mut ok = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        assert!(!exited_early(&mut ok));
     }
 
     #[test]

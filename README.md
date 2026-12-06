@@ -980,6 +980,19 @@ branch on the build):
 is built (Go's `GOFIPS140`), not on IT-AI; a self-hoster who needs FIPS end to end must put a
 FIPS-mode TLS terminator in front of the hub.
 
+## Monitor window: Firefox on Ubuntu, white window, and status (3.26.3)
+
+- **Firefox snap.** With no Chromium browser installed, the monitor falls back to Firefox. On
+  Ubuntu that is a snap, which may not read a profile under `~/.it-ai`; its profile now lives
+  in `~/snap/firefox/common/it-ai-monitor`.
+- **A browser that cannot open is skipped.** One that exits with an error within ~3 s is
+  passed over for the next candidate, instead of the agent reporting a window nobody sees.
+- **No GPU on Linux.** Kiosk Chromium starts with `--disable-gpu`: on Ubuntu 24.04 (Wayland)
+  it opened as a blank white window.
+- **Is the window up?** Turning monitor mode on again while it is on answers whether the page
+  is showing, has stopped refreshing, or never loaded. The browser's output is in
+  `~/.it-ai/monitor-browser.log`.
+
 ## Monitor window on Linux: no keyring prompt (3.26.2)
 
 A Chromium browser (Chrome, Chromium, Edge, Brave) opened for monitor mode now starts with
