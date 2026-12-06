@@ -17,6 +17,7 @@ mod rustcrypto;
 mod osrng;
 mod ed25519;
 mod mldsa;
+pub mod pq;
 pub mod tls;
 
 #[cfg(feature = "fips")]
