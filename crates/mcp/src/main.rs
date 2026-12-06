@@ -339,8 +339,15 @@ fn fmt_output(v: &Value) -> String {
 
 impl Srv {
     fn new() -> Self {
+        let hub = std::env::var("HAIVE_HUB").unwrap_or_else(|_| "http://localhost:8770".to_string());
+        // HC1, docs/PQ-CHANNEL.md section 3: every hub call below goes through the post-quantum
+        // channel when the hub has it (HIVE_PQ=off|prefer|require).
+        let hub = it_ai_direct::hc1::hub_url(&hub, "mcp", std::env::var("HAIVE_CAFILE").ok().as_deref()).unwrap_or_else(|e| {
+            eprintln!("it-ai-mcp: {e}");
+            std::process::exit(1)
+        });
         Self::with(
-            std::env::var("HAIVE_HUB").unwrap_or_else(|_| "http://localhost:8770".to_string()),
+            hub,
             std::env::var("HIVE_MCP_TOKEN").unwrap_or_default(),
             std::env::var("HIVE_OWNER").unwrap_or_default(),
             Wait::default(),

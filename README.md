@@ -980,6 +980,27 @@ branch on the build):
 is built (Go's `GOFIPS140`), not on IT-AI; a self-hoster who needs FIPS end to end must put a
 FIPS-mode TLS terminator in front of the hub.
 
+## Post-quantum channel to the hub (3.27.0)
+
+The agent, the MCP and `itai` now talk to a hub 3.45.0 or newer through HC1, a channel inside
+TLS that uses only post-quantum or hybrid cryptography: ML-KEM-768 + X25519 key exchange (P-256
+in the FIPS build), HKDF-SHA-384, AES-256-GCM, and the hub's ML-DSA-65 key to prove it is the
+hub. Relay polls, replies, file transfers, approvals and every `/m` call ride in it; the proxy
+in front of the hub sees only `/pq/v1/call` and sizes. Design and wire format:
+[docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md).
+
+- **Hub key pinning.** The hub's key is pinned the first time it is seen, in `hub-keys.json`
+  under `~/.it-ai/` (the agent's own `.it-ai/` for the agent), or fixed with
+  `HIVE_HUB_KEY=<fingerprint>` (shown at `GET /m/pq`). A hub offering a different key is
+  refused. If a hub is re-keyed on purpose, delete its line or set `HIVE_HUB_KEY`.
+- **`HIVE_PQ`**: `prefer` (default) uses HC1 when the hub has it and plain HTTPS for an older
+  hub, but only while that hub has no pin: a pinned hub that stops offering HC1 is refused as a
+  downgrade. `require` refuses plain HTTPS; `off` turns HC1 off.
+- On a refusal the MCP and `itai` exit with the reason. The agent keeps running but does not
+  contact the hub, and logs why, until the pin or the hub is fixed.
+- Agent updates are still downloaded over HTTPS: they are public and are checked against their
+  ML-DSA-65 signatures before they are installed.
+
 ## MCP: hub token as a Bearer header (3.26.5)
 
 With `HIVE_MCP_TOKEN` unset, `it-ai-mcp` no longer puts an empty `mtok=` in its hub URLs, so a

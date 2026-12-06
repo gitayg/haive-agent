@@ -1,0 +1,17 @@
+[package]
+name = "it-ai-hc1"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "HC1: the post-quantum channel from an IT-AI client to the hub process (docs/PQ-CHANNEL.md section 3)"
+
+[features]
+fips = ["it-ai-crypto/fips"]
+
+[dependencies]
+it-ai-crypto = { path = "../crypto" }
+serde_json = "1"
+tiny_http = { version = "0.12" }
+ureq = { version = "2" }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"

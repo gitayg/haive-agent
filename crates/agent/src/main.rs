@@ -60,6 +60,7 @@ mod winbootstrap;
 mod winupdate;
 mod enrollprompt;
 mod monitor;
+mod pqhub;
 
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -722,6 +723,8 @@ fn main() {
         // ONE credential for every relay caller, so a device secret issued
         // mid-run reaches all of them at once.
         let cred = Arc::new(relaycred::RelayCred::new(&relay_addr, &rid, cred_path, resolved));
+        // Every relay call from here on goes through the post-quantum channel when the hub has it.
+        pqhub::start(&cred);
         // An entry an agent older than 3.7.0 wrote still has the enrollment token
         // on its command line; drop it now that this device has its own secret,
         // and tell the hub whether any entry still has it.

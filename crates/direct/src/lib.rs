@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 pub mod agents_cache;
+pub mod hc1;
 pub mod op;
 pub mod reply;
 pub mod route;

@@ -193,7 +193,11 @@ async fn main() {
     it_ai_crypto::startup_gate();
     it_ai_direct::install_crypto_provider();
     let cli = Cli::parse();
-    let ctl = Controller::new(cli.hub, cli.mtok, cli.owner, build_client(&cli.cafile))
+    let hub = it_ai_direct::hc1::hub_url(&cli.hub, "cli", cli.cafile.as_deref()).unwrap_or_else(|e| {
+        eprintln!("itai: {e}");
+        std::process::exit(1)
+    });
+    let ctl = Controller::new(hub, cli.mtok, cli.owner, build_client(&cli.cafile))
         .with_password(cli.password);
     let o = Opts { wait: Wait::secs(cli.wait.unwrap_or(60)), dry_run: cli.dry_run };
     let result = match &cli.cmd {

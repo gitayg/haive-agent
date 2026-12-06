@@ -89,6 +89,8 @@ pub fn parse_start(body: &str) -> Result<Start, String> {
         None | Some(Value::Null) => None,
         Some(p) => {
             let base = p.get("base").and_then(Value::as_str).unwrap_or("").trim_end_matches('/').to_string();
+            // Through the post-quantum channel when the agent has one (pqhub.rs).
+            let base = crate::pqhub::rewrite(&base);
             let key = p.get("key").and_then(Value::as_str).unwrap_or("").to_string();
             if !(base.starts_with("http://") || base.starts_with("https://")) {
                 return Err("pull.base must be an http(s) URL".into());

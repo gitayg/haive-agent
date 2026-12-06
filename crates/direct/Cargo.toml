@@ -13,11 +13,12 @@ it-ai-cap = { path = "../cap" }
 # The TLS crypto provider: aws-lc-rs, for the hybrid post-quantum key exchange (README: Post-quantum TLS),
 # and the FIPS provider in a FIPS build (docs/FIPS-MODE.md).
 it-ai-crypto = { path = "../crypto" }
+it-ai-hc1 = { path = "../hc1" }
 
 [features]
 # A scripted stand-in for the hub, for the client crates' tests.
 test-hub = []
-fips = ["it-ai-crypto/fips", "it-ai-cap/fips"]
+fips = ["it-ai-crypto/fips", "it-ai-cap/fips", "it-ai-hc1/fips"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
