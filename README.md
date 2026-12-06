@@ -980,6 +980,14 @@ branch on the build):
 is built (Go's `GOFIPS140`), not on IT-AI; a self-hoster who needs FIPS end to end must put a
 FIPS-mode TLS terminator in front of the hub.
 
+## Monitor window on Linux uses Firefox first (3.26.4)
+
+On Linux the monitor opens in Firefox, which the common desktops ship, so it never needs a
+browser installed. Chrome, Chromium, Edge or Brave are used only where there is no Firefox
+(`IT_AI_MONITOR_BROWSER` still wins over both). The monitor's own Firefox profile is preset to
+open straight to the page: no welcome or privacy tab, default-browser question or
+crash-restore prompt. It runs beside the person's own Firefox without touching their profile.
+
 ## Monitor window: Firefox on Ubuntu, white window, and status (3.26.3)
 
 - **Firefox snap.** With no Chromium browser installed, the monitor falls back to Firefox. On

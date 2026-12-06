@@ -440,15 +440,17 @@ fn kiosk_candidates() -> Vec<(String, Vec<String>)> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        for dir in ["/usr/bin", "/usr/local/bin", "/snap/bin"] {
-            for exe in ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "microsoft-edge", "brave-browser"] {
-                v.push(chromium(format!("{dir}/{exe}")));
-            }
-        }
+        // Firefox first: it is what Ubuntu, Debian, Fedora and most desktops ship, so the
+        // monitor never needs a browser installed. A Chromium browser only when no Firefox.
         let home = crate::persistence::home();
         let ff = firefox_profile(&home, std::path::Path::new("/snap/firefox").is_dir());
         for dir in ["/usr/bin", "/usr/local/bin", "/snap/bin"] {
             v.push((format!("{dir}/firefox"), vec!["--kiosk".into(), "--no-remote".into(), "--profile".into(), ff.clone(), String::new()]));
+        }
+        for dir in ["/usr/bin", "/usr/local/bin", "/snap/bin"] {
+            for exe in ["chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "microsoft-edge", "brave-browser"] {
+                v.push(chromium(format!("{dir}/{exe}")));
+            }
         }
     }
     v
@@ -463,6 +465,20 @@ pub fn firefox_profile(home: &str, snap: bool) -> String {
     let p = if snap { h.join("snap").join("firefox").join("common").join("it-ai-monitor") } else { h.join(".it-ai").join("monitor-firefox") };
     p.display().to_string()
 }
+
+/// The kiosk Firefox profile's settings: open straight to the monitor page, with no
+/// welcome or privacy-notice tab, default-browser question or crash-restore prompt.
+pub const FIREFOX_PREFS: &str = r#"user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("startup.homepage_welcome_url", "");
+user_pref("startup.homepage_welcome_url.additional", "");
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("browser.tabs.warnOnClose", false);
+"#;
 
 /// The argv for one candidate: the last arg is the URL's prefix (`--app=` or empty).
 pub fn kiosk_args(base: &[String], url: &str) -> Vec<String> {
@@ -493,6 +509,7 @@ fn open_window(url: &str) -> Result<(Option<std::process::Child>, &'static str),
         if exe.ends_with("firefox") {
             if let Some(dir) = base.get(3) {
                 let _ = std::fs::create_dir_all(dir);
+                let _ = std::fs::write(std::path::Path::new(dir).join("user.js"), FIREFOX_PREFS);
             }
         }
         // The browser's own output, for when the window does not show (one launch per file).
@@ -681,6 +698,16 @@ mod tests {
         assert!(window_status(Some(Duration::from_secs(1))).contains("showing"));
         assert!(window_status(Some(Duration::from_secs(40))).contains("40s"));
         assert!(window_status(None).contains("has not loaded"));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_prefers_firefox() {
+        let c = kiosk_candidates();
+        let first_ff = c.iter().position(|(e, _)| e.ends_with("/firefox")).unwrap();
+        let first_chromium = c.iter().position(|(_, a)| a.iter().any(|x| x == "--app=")).unwrap();
+        // IT_AI_MONITOR_BROWSER, when set, still comes first; it is unset in tests.
+        assert!(first_ff < first_chromium, "{c:?}");
     }
 
     #[test]
