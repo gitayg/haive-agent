@@ -575,6 +575,14 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         .find(|h| h.field.equiv(crate::monitor::ACTOR_HEADER))
         .map(|h| h.value.as_str().to_string())
         .unwrap_or_else(|| if is_local { "hub".to_string() } else { "LAN-direct".to_string() });
+    let via_relay = req.headers().iter().any(|h| h.field.equiv(crate::monitor::VIA_HEADER) && h.value.as_str() == "relay");
+    crate::monitor::set_via(if via_relay {
+        "hub relay".to_string()
+    } else if !is_local {
+        format!("LAN-direct from {}", req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default())
+    } else {
+        "this machine".to_string()
+    });
     if crate::monitor::on() {
         let query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
         if let Some((kind, text, every)) = crate::monitor::describe(method.as_str(), &path, query, &prebody) {
@@ -634,10 +642,16 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
             let mut b = String::new();
             let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 16 * 1024), &mut b);
             let text = serde_json::from_str::<serde_json::Value>(&b).ok().and_then(|v| v.get("text").and_then(|t| t.as_str()).map(String::from)).unwrap_or(b);
-            if crate::monitor::note(&actor, &text) {
+            match crate::monitor::note(&actor, &text) {
+                Ok(()) => json_resp(&serde_json::json!({"ok": true}), 200),
+                Err(e) => json_resp(&serde_json::json!({"ok": false, "error": e}), 409),
+            }
+        }
+        (Method::Post, "/monitor/close") if is_local => {
+            if crate::monitor::close_by_person(&query_val(&url, "k").unwrap_or_default()) {
                 json_resp(&serde_json::json!({"ok": true}), 200)
             } else {
-                json_resp(&serde_json::json!({"ok": false, "error": if crate::monitor::on() { "empty note" } else { "monitor mode is off on this device" }}), 409)
+                json_resp(&serde_json::json!({"ok": false}), 403)
             }
         }
         (Method::Get, "/monitor/view") if is_local => Response::from_string(crate::monitor::PAGE).with_header(hdr("Content-Type", "text/html; charset=utf-8")),

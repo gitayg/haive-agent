@@ -15,6 +15,11 @@
 //! It needs a desktop: a Windows agent running as the session-0 service refuses.
 //! `IT_AI_MONITOR_BROWSER` names a browser to use instead (Chromium flags: `--kiosk --app=URL`).
 //!
+//! The person at the device can close it (the Close button, or Esc): that turns the mode off,
+//! and an agent's next note is told the person closed it. Each line says how its agent reached
+//! the device (through the hub relay, or LAN-direct from an address), and the top bar names the
+//! hub and when the device last heard from it.
+//!
 //! Who acted comes from `X-IT-AI-Actor`, set by the relay from the hub's `a` field (the MCP
 //! token's name) or by a LAN-direct caller; it only labels the display, it authorizes nothing.
 
@@ -28,12 +33,40 @@ const KEEP: usize = 400;
 const OUT_MAX: usize = 4000;
 /// The header that names who acted.
 pub const ACTOR_HEADER: &str = "X-IT-AI-Actor";
+/// Set by the relay on its local call, so a line can say the agent came through the hub.
+pub const VIA_HEADER: &str = "X-IT-AI-Via";
+
+thread_local! {
+    /// How the request this thread is serving arrived (http::handle sets it per request).
+    static VIA: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// How the current request reached this agent: `hub relay`, `LAN-direct from <ip>`, or `this
+/// machine` (a local program). A label only.
+pub fn set_via(via: String) {
+    VIA.with(|v| *v.borrow_mut() = via);
+}
+
+/// The hub this agent works for, and when it last answered (ms since the epoch; 0 = not yet).
+static HUB: Mutex<String> = Mutex::new(String::new());
+static HUB_CONTACT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn set_hub(hub: &str) {
+    *HUB.lock().unwrap_or_else(|e| e.into_inner()) = hub.to_string();
+}
+
+/// The hub answered a poll or a hello.
+pub fn hub_contact() {
+    HUB_CONTACT_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
     pub seq: u64,
     pub ts_ms: u64,
     pub actor: String,
+    /// How the actor reached the device (see `set_via`).
+    pub via: String,
     /// run | job | note | file | screen | input | shell | agent | other
     pub kind: &'static str,
     pub text: String,
@@ -51,6 +84,8 @@ struct State {
     last: HashMap<(String, &'static str), Instant>,
     child: Option<std::process::Child>,
     load: serde_json::Value,
+    /// The person at the device closed it; cleared when an agent turns it on again.
+    closed_by_person: bool,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -96,7 +131,8 @@ pub fn record(actor: &str, kind: &'static str, text: &str, out: &str, code: Opti
             s.last.insert(k, Instant::now());
         }
         s.seq += 1;
-        let e = Event { seq: s.seq, ts_ms: now_ms(), actor, kind, text: text.chars().take(2000).collect(), out: tail(out), code };
+        let via = VIA.with(|v| v.borrow().clone());
+        let e = Event { seq: s.seq, ts_ms: now_ms(), actor, via, kind, text: text.chars().take(2000).collect(), out: tail(out), code };
         s.events.push_back(e);
         while s.events.len() > KEEP {
             s.events.pop_front();
@@ -205,14 +241,29 @@ pub fn record_run(actor: &str, kind: &'static str, req_body: &str, resp_body: &[
     record(actor, kind, &cmd, &out, code, Duration::ZERO);
 }
 
-/// An agent's note to whoever is watching.
-pub fn note(actor: &str, text: &str) -> bool {
+/// An agent's note to whoever is watching. `Err` says why it was not shown.
+pub fn note(actor: &str, text: &str) -> Result<(), &'static str> {
     let t = text.trim();
-    if t.is_empty() || !on() {
-        return false;
+    if t.is_empty() {
+        return Err("empty note");
+    }
+    match with(|s| (s.on, s.closed_by_person)) {
+        (true, _) => {}
+        (false, true) => return Err("the person at this device closed the monitor"),
+        (false, false) => return Err("monitor mode is off on this device"),
     }
     record(actor, "note", t, "", None, Duration::ZERO);
-    true
+    Ok(())
+}
+
+/// The Close button (or Esc) on the monitor page: the person at the device turns it off.
+pub fn close_by_person(key: &str) -> bool {
+    let ok = with(|s| s.on && !s.key.is_empty() && ct_eq(key, &s.key));
+    if ok {
+        let _ = set(false, "the person at this device");
+        with(|s| s.closed_by_person = true);
+    }
+    ok
 }
 
 /// The page's poll: events after `after`, whether the mode is still on, and the load.
@@ -225,9 +276,14 @@ pub fn events_json(key: &str, after: u64) -> Option<serde_json::Value> {
             .events
             .iter()
             .filter(|e| e.seq > after)
-            .map(|e| serde_json::json!({"seq": e.seq, "ts": e.ts_ms, "actor": e.actor, "kind": e.kind, "text": e.text, "out": e.out, "code": e.code}))
+            .map(|e| serde_json::json!({"seq": e.seq, "ts": e.ts_ms, "actor": e.actor, "via": e.via, "kind": e.kind, "text": e.text, "out": e.out, "code": e.code}))
             .collect();
-        Some(serde_json::json!({"on": s.on, "events": ev, "load": s.load, "device": crate::hostname()}))
+        let hub = HUB.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let contact = HUB_CONTACT_MS.load(std::sync::atomic::Ordering::Relaxed);
+        Some(serde_json::json!({
+            "on": s.on, "closed_by_person": s.closed_by_person, "events": ev, "load": s.load, "device": crate::hostname(),
+            "hub": hub, "hub_contact_ms": contact, "now_ms": now_ms(),
+        }))
     })
 }
 
@@ -243,7 +299,8 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
             let was = s.on;
             if was {
                 s.seq += 1;
-                let e = Event { seq: s.seq, ts_ms: now_ms(), actor: actor.into(), kind: "agent", text: "turned monitor mode off".into(), out: String::new(), code: None };
+                let via = VIA.with(|v| v.borrow().clone());
+                let e = Event { seq: s.seq, ts_ms: now_ms(), actor: actor.into(), via, kind: "agent", text: "turned monitor mode off".into(), out: String::new(), code: None };
                 s.events.push_back(e);
             }
             s.on = false;
@@ -273,6 +330,7 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
     let start_sampler = with(|s| {
         let was = s.on;
         s.on = true;
+        s.closed_by_person = false;
         s.key = key.clone();
         !was
     });
@@ -414,38 +472,44 @@ pub const PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><tit
 .ex{margin:2px 0 0 18px;color:#5c6577}.bad{color:#ff7b72}.act{color:#cdd3de}.note{margin:2px 0 0 18px;padding:6px 10px;border-left:3px solid;background:#141a26;color:#fff;font:15px system-ui,sans-serif;white-space:pre-wrap}
 .k{font:600 11px system-ui;color:#8a93a6;letter-spacing:.06em;margin:16px 0 4px}.k:first-child{margin-top:0}.big{font:600 26px system-ui;color:#fff}
 .bar{height:8px;background:#1f2533;border-radius:4px;overflow:hidden;margin-top:4px}.bar i{display:block;height:100%;background:#5fd0e0}
+#hub{font:12px system-ui,sans-serif;color:#8a93a6}#hub .ok{color:#6fcf97}#hub .stale{color:#ff7b72}
+#close{margin-left:12px;background:#1f2533;color:#fff;border:1px solid #2b3346;border-radius:6px;padding:6px 12px;font:13px system-ui,sans-serif;cursor:pointer}#close:hover{background:#2b3346}
+.via{font:11px system-ui,sans-serif;color:#8a93a6;border:1px solid #2b3346;border-radius:8px;padding:0 6px}
 #off{display:none;position:fixed;inset:0;background:#0b0e14ee;color:#fff;font:600 28px system-ui;align-items:center;justify-content:center;text-align:center}
 #empty{color:#5c6577;font:15px system-ui;margin-top:30px}
 </style></head><body>
-<div id="top"><b>IT-AI monitor</b><span id="dev"></span><span style="color:#5c6577;font:12px system-ui">Everything an AI agent does on this device appears here.</span><div id="agents"></div></div>
+<div id="top"><b>IT-AI monitor</b><span id="dev"></span><span id="hub"></span><div id="agents"></div><button id="close" onclick="closeMon()" title="Close the monitor (Esc)">Close ✕</button></div>
 <div id="main"><div id="log"><div id="empty">Waiting for the first action…</div></div>
 <div id="side"><div class="k">CPU</div><div class="big" id="cpu">–</div><div class="bar"><i id="cpub" style="width:0"></i></div>
 <div class="k">RAM</div><div class="big" id="ram">–</div><div id="ramt" style="color:#8a93a6"></div><div class="bar"><i id="ramb" style="width:0"></i></div>
 <div class="k">NETWORK</div><div>↓ <span id="rx">–</span></div><div>↑ <span id="tx">–</span></div>
 <div class="k">AGENTS (last 10 min)</div><div id="who"></div></div></div>
-<div id="off">Monitor mode is off.<br><span style="font:16px system-ui;color:#8a93a6">You can close this window.</span></div>
+<div id="off"><span id="offmsg">Monitor mode is off.</span><br><span style="font:16px system-ui;color:#8a93a6">You can close this window.</span></div>
 <script>
-var K=new URLSearchParams(location.search).get('k')||'',AFTER=0,SEEN={},COL={},PAL=['#5fd0e0','#f2c94c','#9b8cff','#6fcf97','#ff9f6b','#f78fb3','#7cb7ff','#d4e157'];
+var K=new URLSearchParams(location.search).get('k')||'',AFTER=0,SEEN={},VIA={},COL={},PAL=['#5fd0e0','#f2c94c','#9b8cff','#6fcf97','#ff9f6b','#f78fb3','#7cb7ff','#d4e157'];
 function col(a){if(!COL[a])COL[a]=PAL[Object.keys(COL).length%PAL.length];return COL[a];}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
 function hm(ts){var d=new Date(ts);return d.toTimeString().slice(0,8);}
 function bps(n){if(n<1024)return n+' B/s';if(n<1048576)return (n/1024).toFixed(1)+' KB/s';return (n/1048576).toFixed(1)+' MB/s';}
 function gb(n){return (n/1073741824).toFixed(1);}
 function add(e){var log=document.getElementById('log');var em=document.getElementById('empty');if(em)em.remove();
- var near=log.scrollHeight-log.scrollTop-log.clientHeight<80;SEEN[e.actor]=e.ts;var c=col(e.actor);
- var h='<div class="ev"><div class="hd"><span class="t">['+hm(e.ts)+']</span><span class="who" style="color:'+c+'">'+esc(e.actor)+'</span>';
+ var near=log.scrollHeight-log.scrollTop-log.clientHeight<80;SEEN[e.actor]=e.ts;if(e.via)VIA[e.actor]=e.via;var c=col(e.actor);
+ var h='<div class="ev"><div class="hd"><span class="t">['+hm(e.ts)+']</span><span class="who" style="color:'+c+'">'+esc(e.actor)+'</span>'+(e.via?'<span class="via">'+esc(e.via)+'</span>':'');
  if(e.kind==='run'||e.kind==='job'){h+='<span class="act">'+(e.kind==='job'?'started a job':'runs')+':</span></div><div class="cmd">'+esc(e.text)+'</div>';if(e.out)h+='<div class="out">'+esc(e.out)+'</div>';if(e.code!==null&&e.code!==undefined)h+='<div class="ex'+(e.code?' bad':'')+'">[exit '+e.code+']</div>';}
  else if(e.kind==='note'){h+='<span class="act">says:</span></div><div class="note" style="border-color:'+c+'">'+esc(e.text)+'</div>';}
  else{h+='<span class="act">'+esc(e.text)+'</span></div>';}
  h+='</div>';log.insertAdjacentHTML('beforeend',h);while(log.children.length>400)log.removeChild(log.firstChild);if(near)log.scrollTop=log.scrollHeight;}
-function legend(){var now=Date.now(),h='',t='';Object.keys(SEEN).forEach(function(a){if(now-SEEN[a]<600000){h+='<span class="ag" style="background:'+col(a)+'">'+esc(a)+'</span>';t+='<div><span style="color:'+col(a)+'">●</span> '+esc(a)+' <span style="color:#5c6577">'+hm(SEEN[a])+'</span></div>';}});document.getElementById('agents').innerHTML=h;document.getElementById('who').innerHTML=t||'<span style="color:#5c6577">none yet</span>';}
+function legend(){var now=Date.now(),h='',t='';Object.keys(SEEN).forEach(function(a){if(now-SEEN[a]<600000){h+='<span class="ag" style="background:'+col(a)+'">'+esc(a)+'</span>';t+='<div style="margin-bottom:6px"><span style="color:'+col(a)+'">●</span> '+esc(a)+'<div style="color:#5c6577;margin-left:16px">'+esc(VIA[a]||'')+' · '+hm(SEEN[a])+'</div></div>';}});document.getElementById('agents').innerHTML=h;document.getElementById('who').innerHTML=t||'<span style="color:#5c6577">none yet</span>';}
 function poll(){fetch('/monitor/events?k='+encodeURIComponent(K)+'&after='+AFTER).then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(d){
- document.getElementById('dev').textContent=d.device||'';(d.events||[]).forEach(function(e){add(e);AFTER=e.seq;});legend();
+ document.getElementById('dev').textContent=d.device||'';
+ if(d.hub){var ago=d.hub_contact_ms?Math.max(0,Math.round((d.now_ms-d.hub_contact_ms)/1000)):-1;document.getElementById('hub').innerHTML='Hub <b style="color:#d7dce6">'+esc(d.hub)+'</b> · '+(ago<0?'<span class="stale">not reached yet</span>':ago<=30?'<span class="ok">connected</span> ('+ago+' s ago)':'<span class="stale">last reached '+ago+' s ago</span>');}(d.events||[]).forEach(function(e){add(e);AFTER=e.seq;});legend();
  var l=d.load||{};if(l.cpu!==undefined){document.getElementById('cpu').textContent=l.cpu+'%';document.getElementById('cpub').style.width=Math.min(100,l.cpu)+'%';
  var p=l.mem_total?Math.round(l.mem_used*100/l.mem_total):0;document.getElementById('ram').textContent=p+'%';document.getElementById('ramt').textContent=gb(l.mem_used)+' / '+gb(l.mem_total)+' GB';document.getElementById('ramb').style.width=p+'%';
  document.getElementById('rx').textContent=bps(l.rx_bps);document.getElementById('tx').textContent=bps(l.tx_bps);}
- if(!d.on){document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},3000);return;}
+ if(!d.on){if(d.closed_by_person)document.getElementById('offmsg').textContent='Monitor closed.';document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},3000);return;}
  setTimeout(poll,1000);}).catch(function(){setTimeout(poll,3000);});}
+function closeMon(){fetch('/monitor/close?k='+encodeURIComponent(K),{method:'POST'}).finally(function(){document.getElementById('offmsg').textContent='Monitor closed.';document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},1500);});}
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closeMon();});
 poll();
 </script></body></html>"##;
 
@@ -470,8 +534,9 @@ mod tests {
 
         reset(true);
         record_run("claude-a", "run", r#"{"cmd":"ls /tmp"}"#, br#"{"ok":true,"code":2,"stdout":"a\n","stderr":"no such file"}"#);
-        assert!(note("claude-b", "running the backend suite for PR 673"));
-        assert!(!note("claude-b", "   "));
+        set_via("hub relay".into());
+        assert!(note("claude-b", "running the backend suite for PR 673").is_ok());
+        assert_eq!(note("claude-b", "   "), Err("empty note"));
         // A repeating action within its window is recorded once per agent.
         record("claude-a", "screen", "is viewing the screen", "", None, Duration::from_secs(60));
         record("claude-a", "screen", "is viewing the screen", "", None, Duration::from_secs(60));
@@ -486,6 +551,8 @@ mod tests {
         assert_eq!(ev[0]["out"], "a\nno such file");
         assert_eq!(ev[0]["code"], 2);
         assert_eq!(ev[1]["kind"], "note");
+        assert_eq!(ev[1]["via"], "hub relay");
+        assert_eq!(ev[0]["via"], "");
         assert_eq!(ev[1]["actor"], "claude-b");
         assert_eq!(ev[4]["actor"], "hub");
         // Only what came after `after`, and nothing without the key.
@@ -511,6 +578,19 @@ mod tests {
         let n = v["events"].as_array().unwrap().len();
         record("a", "run", "late", "", Some(0), Duration::ZERO);
         assert_eq!(events_json("k1", 0).unwrap()["events"].as_array().unwrap().len(), n);
+        assert_eq!(note("a", "x"), Err("monitor mode is off on this device"));
+
+        // The person at the device closes it: only with the page's key, and agents are told.
+        with(|s| s.on = true);
+        assert!(!close_by_person("wrong"));
+        assert!(on());
+        assert!(close_by_person("k1"));
+        assert!(!on());
+        assert_eq!(note("a", "x"), Err("the person at this device closed the monitor"));
+        let v = events_json("k1", 0).unwrap();
+        assert_eq!(v["closed_by_person"], true);
+        assert_eq!(v["events"].as_array().unwrap().last().unwrap()["actor"], "the person at this device");
+        set_via(String::new());
     }
 
     #[test]

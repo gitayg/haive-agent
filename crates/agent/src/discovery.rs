@@ -73,7 +73,10 @@ fn post_register(hub_ip: &str, hub_port: u16, name: &str, port: u16, scheme: &'s
         req = req.query("tok", t);
     }
     match req.send_json(body) {
-        Ok(_) => true,
+        Ok(_) => {
+            crate::monitor::hub_contact();
+            true
+        }
         Err(ureq::Error::Status(st @ (401 | 403), _)) => {
             static TOLD: std::sync::Once = std::sync::Once::new();
             TOLD.call_once(|| {

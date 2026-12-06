@@ -994,7 +994,14 @@ lab machine, a demo, a supervised fix: the person watching sees each action as i
   stay apart, each in its own colour, with a legend of who was active in the last 10 minutes. The
   name is the MCP's session token label (client, host, process), or the token's name; an approved
   action says who approved it. It is a label for the display and authorizes nothing.
+- **How each agent got here:** every line, and the legend, says whether that agent came through
+  the hub relay or LAN-direct (with its address); a local program shows as "this machine".
+- **Which hub:** the top bar names the hub and whether the device is connected to it (heard from it
+  in the last 30 s) or when it last was.
 - **Right:** CPU, RAM and network, every 2 seconds.
+- **The person at the device can close it:** the Close button or Esc. That turns monitor mode off;
+  an agent's next `monitor_note` gets "the person at this device closed the monitor", and an agent
+  can turn it on again with `monitor`.
 
 `monitor` is a `change` (it takes over the display); `monitor_note` is a `read`, and is dropped
 while monitor mode is off. `on: false` closes the window; a second agent turning it on while it is

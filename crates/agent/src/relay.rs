@@ -85,6 +85,7 @@ fn hello(name: &str, sysinfo: &serde_json::Value, cred: &RelayCred, follow: Rule
                 }
                 println!("relay: device credential issued");
             }
+            crate::monitor::hub_contact();
             true
         }
         Err(ureq::Error::Status(401, _)) if was_device => {
@@ -107,6 +108,7 @@ pub fn relay_loop(name: String, sysinfo: serde_json::Value, cred: Arc<RelayCred>
     while !post_hello(&name, &sysinfo, &cred) {
         std::thread::sleep(Duration::from_secs(3));
     }
+    crate::monitor::hub_contact();
     println!("relay: connected to {} as {relay_id}", cred.base());
 
     // Heartbeat: re-send HELLO (fresh CPU/RAM) so the hub keeps us live. 10s keeps
@@ -124,6 +126,7 @@ pub fn relay_loop(name: String, sysinfo: serde_json::Value, cred: Arc<RelayCred>
         // Rebuilt every time: the credential or the base may have switched since the last poll.
         match relay_redirect::get(&cred, &poll_url(&cred.base(), &relay_id, &cred.token()), Some(Duration::from_secs(35))) {
             Ok(resp) => {
+                crate::monitor::hub_contact();
                 if resp.status() == 204 {
                     continue;
                 }
@@ -193,6 +196,7 @@ pub(crate) fn serve_req(cred: &RelayCred, body: &str, lp: u16) {
         let a: String = a.chars().filter(|c| !c.is_control()).take(80).collect();
         r = r.set(crate::monitor::ACTOR_HEADER, &a);
     }
+    r = r.set(crate::monitor::VIA_HEADER, "relay");
     let sent = if crate::relay_body::staged(&v) {
         let want = v.get("bl").and_then(|x| x.as_u64()).unwrap_or(0);
         match crate::relay_body::self_call(cred, req_id, want, r, &ct) {

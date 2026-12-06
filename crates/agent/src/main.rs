@@ -691,6 +691,10 @@ fn main() {
         std::thread::spawn(move || discovery::auto_update_loop(mid, fid, asset));
     }
     let mut direct_token = String::new();
+    // The hub monitor mode names (monitor.rs).
+    if let Some(h) = args.relay.as_deref().or(mac_id.as_deref()) {
+        monitor::set_hub(h);
+    }
     if let Some(relay_addr) = args.relay.clone() {
         let rid = relay_id();
         let (nm, mut si) = (name.clone(), sysinfo.clone());
