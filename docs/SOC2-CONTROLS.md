@@ -40,6 +40,6 @@ countersignature from an approver the devices already trust.
 
 - What the hub can see in the default `hub-readable` mode: everything (PQ-CHANNEL.md section 7).
 - The dashboard's live screen, camera and shell have no end-to-end form (browsers); on a strict
-  device they are refused. Controllers' screenshots, files, commands and background jobs are end to
-  end.
+  device they are refused. Controllers' screenshots, files, commands, background jobs and
+  `itai shell` (approved once per shell, each typed line audited) are end to end.
 - Hosting (AppCrane, Caddy, the host OS), backups and the customer's own access reviews.

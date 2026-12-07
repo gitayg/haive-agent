@@ -15,6 +15,7 @@ use std::process::exit;
 mod approval;
 mod gov;
 mod jobs;
+mod shell;
 
 use approval::Step;
 use clap::{Parser, Subcommand};
@@ -22,7 +23,7 @@ use it_ai_direct::reply::{self, Wait};
 use it_ai_direct::{Controller, Op};
 use reqwest::Client;
 
-const VERSION: &str = if it_ai_crypto::FIPS { "2.6.1\nfips: true" } else { "2.6.1" };
+const VERSION: &str = if it_ai_crypto::FIPS { "2.7.0\nfips: true" } else { "2.7.0" };
 
 #[derive(Parser)]
 #[command(name = "itai", version = VERSION,
@@ -65,6 +66,9 @@ enum Cmd {
         #[arg(trailing_var_arg = true)]
         command: Vec<String>,
     },
+    /// an interactive shell on a device, end to end (never through the hub relay);
+    /// Ctrl-] ends it
+    Shell { device: String },
     /// download a file from a device
     Get {
         device: String,
@@ -139,7 +143,7 @@ async fn cmd_list(ctl: &Controller) -> R {
 }
 
 /// Run `op` on the device (or only ask the hub about it) and settle the answer.
-async fn device_step(ctl: &Controller, target: &str, op: Op, o: Opts) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+pub(crate) async fn device_step(ctl: &Controller, target: &str, op: Op, o: Opts) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let resp = if o.dry_run { ctl.dry_run(target, op).await } else { ctl.call_device(target, op).await }?;
     let r = reply::read(resp).await?;
     match approval::resolve(ctl, r, o.wait, &mut std::io::stderr()).await {
@@ -229,6 +233,10 @@ async fn main() {
         Cmd::Policy { cmd } => gov::policy_cmd(&ctl, cmd).await,
         Cmd::Exec { device, command } => match ctl.resolve(device).await {
             Ok(t) => cmd_exec(&ctl, &t, command, o).await,
+            Err(e) => Err(e.into()),
+        },
+        Cmd::Shell { device } => match ctl.resolve(device).await {
+            Ok(t) => shell::run(&ctl, &t, o).await,
             Err(e) => Err(e.into()),
         },
         Cmd::Get { device, remote, local } => match ctl.resolve(device).await {

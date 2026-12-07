@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
@@ -25,6 +25,30 @@ struct Session {
     out: Arc<Out>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
+    /// Last read, input or resize: a shell nobody has touched for `IDLE` is closed.
+    last: Mutex<Instant>,
+}
+
+/// A shell whose controller went away (no read, input or resize for this long) is closed the next
+/// time a shell is opened, so an abandoned one — under strict governance, an approved one — does
+/// not stay open on the device.
+const IDLE: Duration = Duration::from_secs(30 * 60);
+
+fn touch(s: &Session) {
+    *s.last.lock().unwrap() = Instant::now();
+}
+
+fn reap_idle() {
+    let idle: Vec<String> = sessions()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, s)| s.last.lock().unwrap().elapsed() >= IDLE)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for sid in idle {
+        close(&sid);
+    }
 }
 
 fn sessions() -> &'static Mutex<HashMap<String, Arc<Session>>> {
@@ -50,6 +74,7 @@ fn shell_path() -> String {
 
 /// Start a shell inside a PTY; returns its session id.
 pub fn open() -> Option<String> {
+    reap_idle();
     let pair = native_pty_system()
         .openpty(PtySize { rows: 30, cols: 120, pixel_width: 0, pixel_height: 0 })
         .ok()?;
@@ -71,6 +96,7 @@ pub fn open() -> Option<String> {
             out,
             child: Mutex::new(child),
             master: Mutex::new(pair.master),
+            last: Mutex::new(Instant::now()),
         }),
     );
     Some(sid)
@@ -92,11 +118,17 @@ fn pump(mut r: Box<dyn Read + Send>, out: Arc<Out>) {
     });
 }
 
+/// Whether a shell session is open.
+pub fn exists(sid: &str) -> bool {
+    sessions().lock().unwrap().contains_key(sid)
+}
+
 pub fn input(sid: &str, data: &[u8]) -> bool {
     let s = match sessions().lock().unwrap().get(sid).cloned() {
         Some(s) => s,
         None => return false,
     };
+    touch(&s);
     let mut w = s.writer.lock().unwrap();
     w.write_all(data).and_then(|_| w.flush()).is_ok()
 }
@@ -106,6 +138,7 @@ pub fn resize(sid: &str, cols: u16, rows: u16) -> bool {
         Some(s) => s,
         None => return false,
     };
+    touch(&s);
     let m = s.master.lock().unwrap();
     m.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).is_ok()
 }
@@ -119,16 +152,19 @@ pub fn close(sid: &str) {
 }
 
 /// Long-poll the session's terminal output from byte offset `from`. Returns the
-/// new bytes (possibly empty after `timeout`), or None if the session is gone.
+/// new bytes (possibly empty after `timeout`) and whether the shell has exited and
+/// everything it wrote has been read, or None if the session is gone.
 /// Long-poll (finite response per call) rather than an endless stream, because a
 /// blocking chunked body stalls in tiny_http's write buffer until it fills.
-pub fn read_from(sid: &str, from: usize, timeout: Duration) -> Option<Vec<u8>> {
+pub fn read_from(sid: &str, from: usize, timeout: Duration) -> Option<(Vec<u8>, bool)> {
     let s = sessions().lock().unwrap().get(sid).cloned()?;
+    touch(&s);
     let mut b = s.out.buf.lock().unwrap();
     if from >= b.len() && !s.out.done.load(Ordering::Relaxed) {
         let (g, _) = s.out.cv.wait_timeout(b, timeout).unwrap();
         b = g;
     }
     let start = from.min(b.len());
-    Some(b[start..].to_vec())
+    let ended = s.out.done.load(Ordering::Relaxed) && start == b.len();
+    Some((b[start..].to_vec(), ended))
 }

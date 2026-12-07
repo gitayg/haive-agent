@@ -1001,6 +1001,12 @@ controllers on the post-quantum hub channel (the default) now actually use E2E1 
 they could not fetch the hub key through it and silently took the relay). A pilot list
 (`strict_devices`, hub 3.48.1) limits strict mode to named devices.
 
+3.31.0 (with hub 3.50.0): `itai shell <device>` — an interactive shell, LAN-direct or end to end,
+never through the hub relay (Ctrl-] ends it). On a strict device the shell's open waits for an
+approver like any privileged request; after that only the controller that opened it may use it,
+and each line typed is its own sealed audit record (outcome `shell-input`). A shell left untouched
+for 30 minutes is closed.
+
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
 
@@ -1017,8 +1023,8 @@ not the output, the files or the screens. Design: [docs/PQ-CHANNEL.md](docs/PQ-C
   A controller pins each device's key on first use in `~/.it-ai/known-devices.json` and refuses a
   device whose key changes; remove its line after a reinstall or re-enrollment.
 - `HIVE_E2E`: `prefer` (default), `require` (never fall back to the hub in the clear), `off`.
-- Operations that wait for a human's approval, and live screen and shell streams, still go
-  through the hub as before.
+- Operations that wait for a human's approval, and the dashboard's live screen and shell, still go
+  through the hub as before. `itai shell` (3.31.0) is end to end.
 
 ## Post-quantum channel to the hub (3.27.1)
 

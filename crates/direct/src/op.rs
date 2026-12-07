@@ -65,6 +65,9 @@ pub struct Op {
     pub relay_body: Option<Body>,
     /// Whole-request timeout. Connect timeouts are set on the client, not here.
     pub timeout: Duration,
+    /// Never through the hub relay, where the hub reads the request and its answer: only
+    /// LAN-direct or end to end (E2E1), else an error. `itai shell` sets it.
+    pub private: bool,
 }
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -80,7 +83,24 @@ impl Op {
             body,
             relay_body: None,
             timeout: DEFAULT_TIMEOUT,
+            private: false,
         }
+    }
+
+    /// A POST with no body.
+    pub fn post(path: &str) -> Self {
+        Self::new(Method::Post, path, Body::Empty)
+    }
+
+    /// A POST of raw bytes (`application/octet-stream`).
+    pub fn post_bytes(path: &str, bytes: Vec<u8>) -> Self {
+        Self::new(Method::Post, path, Body::Raw(bytes))
+    }
+
+    /// Only LAN-direct or end to end, never the hub relay (see `private`).
+    pub fn private(mut self) -> Self {
+        self.private = true;
+        self
     }
 
     pub fn get(path: &str) -> Self {

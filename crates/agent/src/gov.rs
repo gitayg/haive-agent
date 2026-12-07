@@ -282,6 +282,7 @@ pub enum Gate {
 }
 
 /// A governed request that is running.
+#[derive(Clone)]
 pub struct Pending {
     op: String,
     tier: Tier,
@@ -293,6 +294,97 @@ pub struct Pending {
     detail: String,
     bytes_in: usize,
     policy_version: u64,
+    /// `/shell/input`: the bytes typed, for the shell's audit lines.
+    input: Vec<u8>,
+}
+
+/// A shell opened end to end under strict governance (`/shell/open`, approved): only the
+/// controller that opened it may read, type into, resize or close it, with no further approval.
+/// Each line typed into it is an audit record of its own.
+struct ShellGrant {
+    ctl_fp: String,
+    approval_id: String,
+    /// What was typed since the last line break.
+    line: Vec<u8>,
+}
+
+/// The longest partial line kept before it is audited anyway.
+const SHELL_LINE_MAX: usize = 4096;
+
+fn shells() -> &'static Mutex<HashMap<String, ShellGrant>> {
+    static S: OnceLock<Mutex<HashMap<String, ShellGrant>>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+fn sid_of(path: &str) -> String {
+    path.split_once('?')
+        .map(|(_, q)| q)
+        .unwrap_or("")
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("sid="))
+        .unwrap_or("")
+        .to_string()
+}
+
+/// A shell's own request (`/shell/read|input|resize|close`) under strict governance: run when this
+/// controller opened that shell with an approval, else refused.
+fn shell_gate(mut pend: Pending, body: &[u8]) -> Gate {
+    let sid = sid_of(&pend.path);
+    let approval_id = shells()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&sid)
+        .filter(|g| !sid.is_empty() && g.ctl_fp == pend.ctl_fp)
+        .map(|g| g.approval_id.clone());
+    let Some(approval_id) = approval_id else {
+        audit(&pend, "refused-not-owner", 403, b"");
+        return json_answer(
+            403,
+            serde_json::json!({"ok": false, "error": "strict governance: this shell was not opened, with an approval, by this controller", "governance": "strict"}),
+        );
+    };
+    pend.approval_id = approval_id;
+    if pend.path.starts_with("/shell/input") {
+        pend.input = body.to_vec();
+    }
+    Gate::Run(pend)
+}
+
+/// Show typed bytes as text: control characters (an arrow key, Ctrl-C) escaped.
+fn typed(b: &[u8]) -> String {
+    String::from_utf8_lossy(b)
+        .chars()
+        .flat_map(|c| if c.is_control() && c != '\t' { c.escape_default().collect::<Vec<_>>() } else { vec![c] })
+        .collect()
+}
+
+/// Audit each complete line typed into a shell (`all`: and what is left, as the shell closes).
+fn shell_lines(p: &Pending, sid: &str, all: bool) {
+    let mut lines = Vec::new();
+    {
+        let mut m = shells().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(g) = m.get_mut(sid) else {
+            return;
+        };
+        g.line.extend_from_slice(&p.input);
+        while let Some(i) = g.line.iter().position(|b| *b == b'\r' || *b == b'\n') {
+            let rest = g.line.split_off(i + 1);
+            let mut l = std::mem::replace(&mut g.line, rest);
+            l.pop();
+            if !l.is_empty() {
+                lines.push(l);
+            }
+        }
+        if (all || g.line.len() >= SHELL_LINE_MAX) && !g.line.is_empty() {
+            lines.push(std::mem::take(&mut g.line));
+        }
+    }
+    for l in lines {
+        let mut r = p.clone();
+        r.detail = typed(&l);
+        r.bytes_in = l.len();
+        audit(&r, "shell-input", 200, b"");
+    }
 }
 
 fn json_answer(code: u16, v: serde_json::Value) -> Gate {
@@ -340,7 +432,12 @@ pub fn gate_inner(
         detail: op.detail.clone(),
         bytes_in: body.len(),
         policy_version: p.version,
+        input: Vec::new(),
     };
+    let bare = path.split('?').next().unwrap_or("");
+    if bare.starts_with("/shell/") && bare != "/shell/open" && class.tier != Tier::Blocked {
+        return shell_gate(pend, body);
+    }
     let exact = Exact { method, path, body };
     match class.tier {
         Tier::Read | Tier::Change => Gate::Run(pend),
@@ -428,7 +525,30 @@ pub fn gate_inner(
 
 /// Audit a governed request that ran.
 pub fn finish(p: Pending, status: u16, body: &[u8]) {
-    audit(&p, "ran", status, body);
+    let bare = p.path.split('?').next().unwrap_or("").to_string();
+    match bare.as_str() {
+        "/shell/open" => {
+            audit(&p, "ran", status, body);
+            let sid = serde_json::from_slice::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("sid").and_then(|x| x.as_str()).map(String::from));
+            if let (200, Some(sid)) = (status, sid) {
+                let mut m = shells().lock().unwrap_or_else(|e| e.into_inner());
+                m.retain(|k, _| crate::shell::exists(k));
+                m.insert(sid, ShellGrant { ctl_fp: p.ctl_fp.clone(), approval_id: p.approval_id.clone(), line: Vec::new() });
+            }
+        }
+        "/shell/input" => shell_lines(&p, &sid_of(&p.path), false),
+        "/shell/close" => {
+            let sid = sid_of(&p.path);
+            shell_lines(&p, &sid, true);
+            audit(&p, "shell-closed", status, b"");
+            shells().lock().unwrap_or_else(|e| e.into_inner()).remove(&sid);
+        }
+        // Reading the screen and resizing it are part of the session the open approved.
+        "/shell/read" | "/shell/resize" => {}
+        _ => audit(&p, "ran", status, body),
+    }
 }
 
 /// A privileged endpoint reached in the clear (the relay or LAN-direct) under a strict policy:
@@ -446,6 +566,7 @@ pub fn refuse_plaintext(method: &str, path: &str, actor: &str, via: &str) -> Opt
         detail: String::new(),
         bytes_in: 0,
         policy_version: p.version,
+        input: Vec::new(),
     };
     audit(&pend, &format!("refused-{via}"), 403, b"");
     Some(format!("strict governance (policy version {}): {path} is accepted only end to end (E2E1), not through {via}", p.version))
@@ -686,6 +807,38 @@ mod tests {
                 .unwrap()
                 .contains("end to end")
         );
+        // A shell: its open is approved once; then only that controller may use it, and each line
+        // typed is a record of its own.
+        let Gate::Answer(428, _, b) = gate_inner("POST", "/shell/open", &h, b"", "ctl", "", "strict") else {
+            panic!("a shell's open should need approval")
+        };
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        let req = approval::Request::from_json(&v["request"]).unwrap();
+        let meta = approval::Meta::from_body(&req.meta).unwrap();
+        let d = Decision::sign(&a_sig, "alice", &meta, true, now()).unwrap();
+        let mut h3 = h.clone();
+        h3.push((approval::HEADER.to_string(), approval::grant_header(&req, &d)));
+        let Gate::Run(run) = gate_inner("POST", "/shell/open", &h3, b"", "ctl", "", "strict") else {
+            panic!("the approved open should run")
+        };
+        finish(run, 200, br#"{"ok":true,"sid":"t9"}"#);
+        assert!(matches!(gate_inner("GET", "/shell/read?sid=t9&from=0", &h, b"", "other", "", "strict"), Gate::Answer(403, ..)));
+        let Gate::Run(run) = gate_inner("GET", "/shell/read?sid=t9&from=0", &h, b"", "ctl", "", "strict") else {
+            panic!("the opener reads its shell")
+        };
+        assert_eq!(run.approval_id, meta.id);
+        finish(run, 200, b"$ ");
+        for typed in [&b"ls -l"[..], b"a\r", b"who\x03ami"] {
+            let Gate::Run(run) = gate_inner("POST", "/shell/input?sid=t9", &h, typed, "ctl", "", "strict") else {
+                panic!("the opener types into its shell")
+            };
+            finish(run, 204, b"");
+        }
+        let Gate::Run(run) = gate_inner("POST", "/shell/close?sid=t9", &h, b"", "ctl", "", "strict") else {
+            panic!("the opener closes its shell")
+        };
+        finish(run, 200, b"closed");
+        assert!(matches!(gate_inner("GET", "/shell/read?sid=t9&from=0", &h, b"", "ctl", "", "strict"), Gate::Answer(403, ..)));
         // The audit chain verifies, and holds every outcome; the commands are only in the sealed half.
         let recs: Vec<Record> = std::fs::read_to_string(dir.join(AUDIT_FILE))
             .unwrap()
@@ -711,9 +864,19 @@ mod tests {
                 "approval-refused",
                 "ran",
                 "approval-reused",
-                "refused-the hub relay"
+                "refused-the hub relay",
+                "approval-required",
+                "ran",
+                "refused-not-owner",
+                "shell-input",
+                "shell-input",
+                "shell-closed",
+                "refused-not-owner"
             ]
         );
+        assert_eq!(recs[9].open(&audit_key).unwrap()["detail"], "ls -la");
+        assert_eq!(recs[10].open(&audit_key).unwrap()["detail"], "who\\u{3}ami");
+        assert!(!recs.iter().any(|r| r.plain.contains("ls -la")));
         assert!(!recs.iter().any(|r| r.plain.contains("reboot")));
         assert_eq!(recs[3].open(&audit_key).unwrap()["detail"], "reboot");
         assert_eq!(recs[0].open(&audit_key).unwrap()["exit_code"], 0);

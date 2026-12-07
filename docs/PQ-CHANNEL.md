@@ -189,7 +189,11 @@ through the relay, where the approval is filed, as on the LAN.
 the relay. `HIVE_E2E`: `prefer` (default), `require` (no relay fallback: an operation with no
 end-to-end form, or a device without E2E1, is an error), `off`.
 
-Still to come: streams (screen, shell, job logs) as one sealed message per frame, the same sealed
+The interactive shell (agent 3.31.0) is ordinary E2E1 requests: `/shell/open`, then long-polled
+`/shell/read?sid=…&from=N` (`X-Shell-Ended: 1` once the shell exited and was read out), `/shell/input`,
+`/shell/resize`, `/shell/close`. `itai shell` marks them private: LAN-direct or E2E1, never the relay.
+
+Still to come: screen and camera streams as one sealed message per frame, the same sealed
 messages straight to the LAN listener, and the controller-key registration against MCP tokens.
 
 ## 5. Governance: `hub-readable` (default)
@@ -240,7 +244,11 @@ the others get 404 from `/relay/gov/policy` and E2E1 sessions to them open as `h
   controllers (`itai`, the MCP) use none of those. Controllers' screenshots, camera snapshots, file
   operations, commands and (from agent 3.30.0 / hub 3.49.0) background jobs (`job_start`,
   `job_logs`, `job_list`, `job_stop`, with their own capabilities `job_start`, `logs`, `job_stop`)
-  all have one.
+  all have one, and (agent 3.31.0 / hub 3.50.0) so does `itai shell`: its `/shell/open` is a
+  privileged request an approver approves once; the shell's other requests run, with no further
+  approval, only for the controller key that opened it (else 403, audited `refused-not-owner`);
+  each line typed is an audit record (`shell-input`, the line in the sealed half), and its close
+  one (`shell-closed`). Reads and resizes are not recorded.
 - Each E2E1 request is classified on the device from the policy, in the hub's order: the deny-list,
   the policy's override for the action, the safe-command allowlist for a free-form command, the
   action's default. `conformance.json` (in `crates/gov` and in the hub) holds cases both sides'
@@ -395,6 +403,6 @@ criterion to the setting and the evidence export.
 4. **strict:** signed policy, shared classifier with conformance vectors, sealed approvals with
    `itai approvals`, sealed hash-chained audit with `itai audit export`: done 2026-12-07 (agent
    3.29.0, hub 3.48.0), with `docs/SOC2-CONTROLS.md` and the dashboard's governance panel.
-5. **Streams** (screen, shell, job logs) over E2E1, key rotation, a per-`change` alert.
+5. **Streams** (screen, camera) over E2E1 (the shell and job logs are done: agent 3.31.0 / 3.30.0), key rotation, a per-`change` alert.
 
 Each phase ships as its own release pair (agent + hub), compatible both ways with the previous one.

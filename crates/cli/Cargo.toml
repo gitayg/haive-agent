@@ -15,7 +15,10 @@ clap = { version = "4", features = ["derive", "env"] }
 it-ai-direct = { path = "../direct" }
 it-ai-crypto = { path = "../crypto" }
 it-ai-gov = { path = "../gov" }
-tokio = { version = "1", features = ["rt", "macros", "net", "time"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "time", "sync"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [features]
 fips = ["it-ai-direct/fips", "it-ai-crypto/fips", "it-ai-gov/fips"]

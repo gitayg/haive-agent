@@ -1102,7 +1102,15 @@ fn shell_read_ep(url: &str) -> Resp {
     let sid = query_val(url, "sid").unwrap_or_default();
     let from = query_val(url, "from").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
     match crate::shell::read_from(&sid, from, std::time::Duration::from_secs(10)) {
-        Some(bytes) => Response::from_data(bytes).with_header(hdr("Content-Type", "text/plain; charset=utf-8")),
+        // `X-Shell-Ended: 1`: the shell exited and its output has all been read (agent 3.31.0+).
+        Some((bytes, ended)) => {
+            let r = Response::from_data(bytes).with_header(hdr("Content-Type", "text/plain; charset=utf-8"));
+            if ended {
+                r.with_header(hdr("X-Shell-Ended", "1"))
+            } else {
+                r
+            }
+        }
         None => Response::from_string("no shell session").with_status_code(404),
     }
 }

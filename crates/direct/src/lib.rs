@@ -433,6 +433,9 @@ impl Controller {
             Ok(None) => {}
             Err(e) => return Err(e),
         }
+        if op.private {
+            return Err(format!("{target} has no end-to-end channel or LAN-direct route for /{}, and it is not sent through the hub in the clear", op.path));
+        }
         self.send_relay(target, &op).await
     }
 
