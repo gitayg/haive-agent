@@ -11,6 +11,7 @@ mod cursor;
 mod config;
 mod discovery;
 mod e2edev;
+mod gov;
 mod entryclean;
 mod entrytoken;
 mod h264;
@@ -765,6 +766,10 @@ fn main() {
         match cred.file().parent().map(|d| e2edev::init(d, &rid)) {
             Some(Ok(fp)) => {
                 println!("   e2e1: device key {fp}");
+                // Strict governance (gov.rs) signs with the same key.
+                if let Some(d) = cred.file().parent() {
+                    gov::start(d, cred.clone());
+                }
                 if let (Some(k), Some(o)) = (e2edev::public_hex(), si.as_object_mut()) {
                     o.insert("e2e_key".into(), serde_json::json!(k));
                 }

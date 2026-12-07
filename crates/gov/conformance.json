@@ -1,0 +1,51 @@
+{
+  "v": 1,
+  "note": "Shared by it-ai-gov (agent repo, crates/gov/conformance.json) and the hub (crates/hub/src/cmdsafety/conformance.json). Both test suites run every case; keep the two files identical.",
+  "defaults": {
+    "screenshot": "read", "camera": "read", "logs": "read", "download": "read",
+    "exec": "privileged", "launch": "privileged", "job_start": "privileged",
+    "job_stop": "change", "input": "change", "upload": "change", "wake": "change",
+    "monitor": "change", "monitor_note": "read", "persist": "change",
+    "update": "privileged", "dissolve": "privileged", "shell": "privileged"
+  },
+  "free_form": ["exec", "launch", "job_start"],
+  "commands": [
+    {"line": "uname -a", "platform": "linux", "safe": true},
+    {"line": "ls -la /tmp | grep x", "platform": "linux", "safe": true},
+    {"line": "/usr/bin/uptime", "platform": "linux", "safe": true},
+    {"line": "/tmp/uptime", "platform": "linux", "safe": false},
+    {"line": "df -h; free -m && ps aux", "platform": "linux", "safe": true},
+    {"line": "sha256sum /etc/hosts", "platform": "linux", "safe": true},
+    {"line": "reboot", "platform": "linux", "safe": false},
+    {"line": "/sbin/reboot", "platform": "linux", "safe": false},
+    {"line": "echo $(reboot)", "platform": "linux", "safe": false},
+    {"line": "echo `id`", "platform": "linux", "safe": false},
+    {"line": "cat /etc/passwd > /tmp/x", "platform": "linux", "safe": false},
+    {"line": "\"reb\"\"oot\"", "platform": "linux", "safe": false},
+    {"line": "ls \"a;b\"", "platform": "linux", "safe": false},
+    {"line": "ls 'unbalanced", "platform": "linux", "safe": false},
+    {"line": "", "platform": "linux", "safe": false},
+    {"line": "sh -c id", "platform": "linux", "safe": false},
+    {"line": "python3 -c 1", "platform": "macos", "safe": false},
+    {"line": "sw_vers", "platform": "macos", "safe": true},
+    {"line": "echo 100%", "platform": "linux", "safe": true},
+    {"line": "echo 100%", "platform": "windows", "safe": false},
+    {"line": "echo 100%", "platform": "", "safe": false},
+    {"line": "ipconfig /all", "platform": "windows", "safe": true},
+    {"line": "ipconfig /release", "platform": "windows", "safe": false},
+    {"line": "C:\\Windows\\System32\\systeminfo.exe", "platform": "windows", "safe": true},
+    {"line": "C:\\Users\\x\\systeminfo.exe", "platform": "windows", "safe": false},
+    {"line": "Get-Process | Where-Object { $_.CPU }", "platform": "windows", "safe": false},
+    {"line": "get-service", "platform": "windows", "safe": true},
+    {"line": "whoami \u201cx\u201d", "platform": "linux", "safe": false},
+    {"line": "ls ^", "platform": "windows", "safe": false}
+  ],
+  "deny": [
+    {"patterns": ["rm -rf"], "kind": "exec", "detail": "\"rm\"  -rf /", "match": "rm -rf"},
+    {"patterns": ["rm -rf"], "kind": "exec", "detail": "r\\m -rf /", "match": "rm -rf"},
+    {"patterns": ["rm -rf"], "kind": "exec", "detail": "/bin/rm -rf /", "match": "rm -rf"},
+    {"patterns": ["shutdown"], "kind": "exec", "detail": "C:\\Windows\\System32\\shutdown.exe /s", "match": "shutdown"},
+    {"patterns": ["mkfs"], "kind": "exec", "detail": "ls -la", "match": null},
+    {"patterns": ["", "format "], "kind": "exec", "detail": "FORMAT  c:", "match": "format "}
+  ]
+}

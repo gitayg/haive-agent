@@ -25,6 +25,10 @@ fn hello_payload(relay_id: &str, name: &str, sysinfo: &serde_json::Value) -> Vec
         o.insert("relay_id".into(), serde_json::json!(relay_id));
         o.insert("name".into(), serde_json::json!(name));
         o.insert("relay_body".into(), serde_json::json!(1));
+        // Strict governance (gov.rs): the policy version this device holds, so the hub knows it
+        // enforces that policy itself.
+        o.insert("gov_version".into(), serde_json::json!(crate::gov::version()));
+        o.insert("gov_strict".into(), serde_json::json!(crate::gov::strict()));
         if let Some(m) = crate::live_metrics().as_object() {
             for (k, v) in m {
                 o.insert(k.clone(), v.clone());

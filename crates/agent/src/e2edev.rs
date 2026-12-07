@@ -40,8 +40,9 @@ struct Entry {
     s: Session,
     born: Instant,
     /// The hub's governance mode for this session (its capability's `mode`).
-    #[allow(dead_code)]
     mode: String,
+    /// The controller's key fingerprint (its capability's `ctl_fp`): an approval names it.
+    ctl_fp: String,
 }
 
 fn sessions() -> &'static Mutex<HashMap<String, Entry>> {
@@ -69,6 +70,15 @@ pub fn init(dir: &Path, relay_id: &str) -> Result<String, String> {
 /// Hex of the public key, for the hello; None until `init` ran.
 pub fn public_hex() -> Option<String> {
     KEY.get().map(|k| it_ai_crypto::hex(&k.public()))
+}
+
+/// This device's E2E1 key: it also signs approval requests and audit records (gov.rs).
+pub fn key() -> Option<&'static SigningKey> {
+    KEY.get()
+}
+
+pub fn public() -> Option<Vec<u8>> {
+    KEY.get().map(|k| k.public())
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -121,7 +131,7 @@ pub fn open_ep(req: &mut Request, hub_key: Option<Vec<u8>>) -> Resp {
                     m.remove(&oldest);
                 }
             }
-            m.insert(sid, Entry { s, born: Instant::now(), mode: granted.mode });
+            m.insert(sid, Entry { s, born: Instant::now(), mode: granted.mode, ctl_fp: granted.ctl_fp });
             json(&answer, 200)
         }
         Err(e) => json(&serde_json::json!({"ok": false, "error": e.to_string()}), 403),
@@ -169,7 +179,7 @@ pub fn call_ep(req: &mut Request, sid: &str, run: impl FnOnce(Request)) -> Resp 
         return Response::from_string(e2e::UNKNOWN_SESSION).with_status_code(401);
     };
     let (status, headers, body) = match wire::unpack(&pt) {
-        Some((meta, body)) => run_inner(&meta, body, run),
+        Some((meta, body)) => run_inner(&meta, body, &entry, run),
         None => (400, vec![], b"bad inner request".to_vec()),
     };
     let meta = serde_json::json!({"s": status, "h": wire::headers_json(&headers)});
@@ -185,7 +195,7 @@ pub fn call_ep(req: &mut Request, sid: &str, run: impl FnOnce(Request)) -> Resp 
 
 type Parsed = (u16, Vec<(String, String)>, Vec<u8>);
 
-fn run_inner(meta: &serde_json::Value, body: &[u8], run: impl FnOnce(Request)) -> Parsed {
+fn run_inner(meta: &serde_json::Value, body: &[u8], entry: &Entry, run: impl FnOnce(Request)) -> Parsed {
     let method = meta.get("m").and_then(|x| x.as_str()).unwrap_or("");
     let path = meta.get("p").and_then(|x| x.as_str()).unwrap_or("");
     let bare = path.split('?').next().unwrap_or("");
@@ -195,11 +205,17 @@ fn run_inner(meta: &serde_json::Value, body: &[u8], run: impl FnOnce(Request)) -
     let Ok(method) = method.parse::<Method>() else {
         return (400, vec![], b"bad method".to_vec());
     };
-    let headers: Vec<Header> = wire::headers_from(meta.get("h").unwrap_or(&serde_json::Value::Null))
+    let pairs: Vec<(String, String)> = wire::headers_from(meta.get("h").unwrap_or(&serde_json::Value::Null))
         .into_iter()
         .filter(|(k, _)| !matches!(k.to_ascii_lowercase().as_str(), "host" | "content-length" | "transfer-encoding" | "connection" | "expect"))
-        .filter_map(|(k, v)| Header::from_bytes(k.as_bytes(), v.as_bytes()).ok())
         .collect();
+    // Strict governance (gov.rs): classified, approved and audited here, on the device.
+    let governed = match crate::gov::gate_inner(method.as_str(), path, &pairs, body, &entry.ctl_fp, &entry.mode) {
+        crate::gov::Gate::Open => None,
+        crate::gov::Gate::Run(p) => Some(p),
+        crate::gov::Gate::Answer(code, h, b) => return (code, h, b),
+    };
+    let headers: Vec<Header> = pairs.iter().filter_map(|(k, v)| Header::from_bytes(k.as_bytes(), v.as_bytes()).ok()).collect();
     let out = Arc::new(Mutex::new(Vec::new()));
     let addr: SocketAddr = INNER_ADDR.parse().expect("valid address");
     let Some(inner) = tiny_http::synthetic_request(method, path.to_string(), headers, addr, body.to_vec(), Capture(out.clone())) else {
@@ -207,7 +223,11 @@ fn run_inner(meta: &serde_json::Value, body: &[u8], run: impl FnOnce(Request)) -
     };
     run(inner);
     let raw = std::mem::take(&mut *out.lock().unwrap_or_else(|e| e.into_inner()));
-    parse_response(&raw).unwrap_or((502, vec![], b"the device wrote no response".to_vec()))
+    let parsed = parse_response(&raw).unwrap_or((502, vec![], b"the device wrote no response".to_vec()));
+    if let Some(p) = governed {
+        crate::gov::finish(p, parsed.0, &parsed.2);
+    }
+    parsed
 }
 
 fn parse_response(raw: &[u8]) -> Option<Parsed> {

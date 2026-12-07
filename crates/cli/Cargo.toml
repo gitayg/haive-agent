@@ -14,10 +14,11 @@ serde_json = "1"
 clap = { version = "4", features = ["derive", "env"] }
 it-ai-direct = { path = "../direct" }
 it-ai-crypto = { path = "../crypto" }
+it-ai-gov = { path = "../gov" }
 tokio = { version = "1", features = ["rt", "macros", "net", "time"] }
 
 [features]
-fips = ["it-ai-direct/fips", "it-ai-crypto/fips"]
+fips = ["it-ai-direct/fips", "it-ai-crypto/fips", "it-ai-gov/fips"]
 
 [dev-dependencies]
 it-ai-direct = { path = "../direct", features = ["test-hub"] }

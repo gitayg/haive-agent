@@ -35,7 +35,7 @@ mod tests {
     use super::*;
 
     fn dev(name: &str) -> AgentInfo {
-        AgentInfo { name: name.into(), ip: "hc-1".into(), port: 0, scheme: "relay".into(), e2e_key: None, e2e_binding: None }
+        AgentInfo { name: name.into(), ip: "hc-1".into(), port: 0, scheme: "relay".into(), e2e_key: None, e2e_binding: None, gov_strict: None }
     }
 
     #[test]

@@ -198,54 +198,100 @@ As today: the controller sends commands to the hub over HC1, the hub classifies,
 audits and files approvals in the web dashboard. E2E1 is **not** used for commands. (A later option,
 out of scope here, could seal only content such as file bytes and screen frames.)
 
-## 6. Governance: `strict`
+## 6. Governance: `strict` (agent 3.29.0, hub 3.48.0)
 
-Set per org in policy.json: `"e2e": "strict"`. The hub publishes the org's **signed policy**:
+Code: `crates/gov` (shared rules: signed policy, classifier, approvals, audit), `crates/agent/src/gov.rs`
+(the device), `crates/direct/src/gov.rs` and `crates/cli/src/gov.rs` (controllers, `itai`), hub
+`crates/hub/src/gov.rs`.
 
-```
-{v, org, version (monotonic), e2e: "strict", tiers, token_tiers, safe_commands, deny_list,
- approvers: [{name, sig_key, kem_key}], audit_key (ML-KEM-768), issued, sig = ML-DSA(hub, …)}
-```
+**Turning it on.** An approver runs `itai approvals keygen --name <name>` (ML-DSA-65 + ML-KEM-768 keys
+in `~/.it-ai`, 0600) and the org's audit custodian `itai audit keygen` (ML-KEM-768). An admin sets
+them on the hub: `POST /x/policy {"e2e":"strict","approvers":[…],"audit_key":"…"}` (or the
+dashboard's Policy tab). Strict needs at least one approver.
 
-Devices fetch it over HC1, verify it, refuse a lower version than the one they hold, and refuse
-E2E1 ops whose `cap.policy_version` is newer than they hold until they fetch it.
-
-- **Classification on the device.** The agent runs the same classifier as the hub (`cmdsafety`,
-  the tier table, the deny-list). It moves into a shared crate with the hub's test vectors checked in
-  on both sides as a conformance suite: the same input must give the same tier in both.
-- **read / change:** the device runs it and writes an audit record (below). `change` also emits a
-  metadata alert for the owner (`device, actor, op_class, time`).
-- **privileged:** the device does not run it. It returns `approval-required` with an approval
-  request sealed (ML-KEM-768 + AES-256-GCM, section 1 schedule with `<chan>` = `apr1`) to each
-  approver's KEM key: `{device, actor, op, args, reason, expires}`. The hub stores the blob and shows
-  the metadata in the dashboard. An approver runs `itai approvals list | show <id> | approve <id>`;
-  the decision `{id, request_hash, approve|deny, approver, time}` is ML-DSA-signed by the approver
-  and relayed to the device, which verifies it against the policy's approver list, runs the op once,
-  and audits it with the decision attached. The web dashboard cannot decrypt (no FIPS-validated
-  ML-KEM in browsers); it shows the metadata and the `itai` command to run.
-- **blocked:** refused on the device, audited.
-
-**Audit records (strict).** Per operation:
+**The signed policy.** The hub builds it from policy.json and signs the exact bytes of its body:
 
 ```
-plain (hub-visible): {seq, prev_hash, ts, device, actor, ctl_key_fp, op_class, tier, outcome,
-                      approval_id?, sealed_hash}
-sealed (to org audit key): {op, args, exit code, output sha256, bytes in/out}
-sig = ML-DSA(device, SHA-384(plain || sealed))
+body: {v:1, org, version, e2e: "strict"|"hub-readable", tiers, safe_commands, deny_actions,
+       deny_patterns, approvers: [{name, sig_key, kem_key}], audit_key, issued}
+sig    = ML-DSA(hub, "itai/gov1/policy" || body)
+cosigs = [{approver, ML-DSA(approver, "itai/gov1/policy-cosign" || body)}]
 ```
 
-`prev_hash` chains the device's records, so a deletion or reorder is detectable. The hub stores
-them append-only and alerts on a gap or a bad signature. `itai audit export [--decrypt]` writes
-them out (with the audit key: decrypted) with the chain and signatures checked.
+The version goes up whenever any field changes. Devices fetch it (`GET /relay/gov/policy`, over HC1
+when the relay uses it) at start, every five minutes, and when an E2E1 session's capability says
+`mode: strict`; they keep the newest accepted one in `.it-ai/gov-policy.json` and never take a lower
+version. **Once a device holds a strict policy, a new version must also be countersigned by an
+approver the held policy names** (`itai policy show`, `itai policy sign`): the hub alone, or anyone
+holding its key, cannot lower a tier, swap an approver or the audit key, or leave strict mode. The
+first strict policy a device sees is taken on the hub's signature (trust on first use, like the
+hub's key itself). Per-token tier overrides (`token_tiers`) are not in it: the hub still applies
+them before it grants anything, so a token can be held tighter, never looser.
+
+**On the device (a strict policy held).**
+- Every privileged endpoint answers **only end to end**: through the hub relay or LAN-direct it is
+  refused with 403 (and audited), so neither the hub nor a hub-minted capability alone runs
+  anything. This includes the dashboard's own actions, the live screen and camera streams and the
+  shell, which have no E2E1 form yet (phase 5).
+- Each E2E1 request is classified on the device from the policy, in the hub's order: the deny-list,
+  the policy's override for the action, the safe-command allowlist for a free-form command, the
+  action's default. `conformance.json` (in `crates/gov` and in the hub) holds cases both sides'
+  test suites run, so the two classifiers cannot drift apart unnoticed.
+- `read` / `change` run. `blocked` is refused. `privileged` answers **428** with an approval request:
+  the metadata `{v, id, device, actor, ctl_fp, op, created, expires (1 h), policy_version,
+  request_hash}` signed by the device ("itai/gov1/apr-request"), and the detail `{method, path,
+  detail, body_sha256, reason}` sealed (section 1, channel `apr1`, AAD = the metadata) to each
+  approver's ML-KEM key. `request_hash` (SHA-384) binds the id, device, controller key, action, method,
+  path with query and SHA-256 of the body.
+- The controller files it (`POST /m/gov/approvals`), remembers it in `~/.it-ai/gov-pending.json`
+  under the exact request, and waits up to `--wait`. An approver runs `itai approvals list | show
+  <id> | approve <id> | deny <id>`: `show` checks the device's signature against the device key the
+  controller pins (section 4) and opens the sealed detail; `approve` signs `{v, id, request_hash,
+  decision, approver, time}` ("itai/gov1/decision"). Running the same command again sends it with
+  `X-IT-AI-Approval` (the device-signed metadata plus the decision): the device checks its own
+  signature, recomputes the hash from the request in hand, checks the approver against the policy it
+  holds, and runs it **once** (used ids are kept until they expire).
+- The hub cannot open a request or make a decision a device takes. The web dashboard shows the
+  metadata and the `itai` command to run (no FIPS-validated ML-KEM in browsers).
+- **The hub is not sent the command at all.** For a device that says it enforces strict mode
+  (`gov_strict` in its hello), the controller asks for the per-operation capability with
+  `arg_sha256` only (the capability binds the argument's SHA-256 anyway, and the device applies the
+  deny-list), and never falls back to the relay for an operation with an end-to-end form. The hub's
+  own approval step is skipped for such a device: the device decides.
+
+**Audit records.** For every E2E1 request under a strict policy, and every plaintext request it
+refused:
+
+```
+plain  (hub-visible): {v, seq, prev_hash, ts, device, actor, ctl_fp, op, tier, outcome,
+                       approval_id, policy_version, sealed_hash}
+sealed (to the audit key, channel aud1, AAD = device || seq):
+                      {method, path, detail, status, exit_code, output_sha256, bytes_in, bytes_out}
+sig = ML-DSA(device, "itai/gov1/audit" || plain)        sealed_hash = SHA-384(sealed)
+prev_hash = SHA-384(the previous record's plain)          (the first: "genesis")
+```
+
+Outcomes: `ran`, `blocked`, `approval-required`, `approval-refused`, `approval-reused`,
+`refused-the hub relay`, `refused-LAN-direct`. The device keeps them in `.it-ai/gov-audit.jsonl` and
+sends them (`POST /relay/gov/audit`); the hub checks every signature against the device's key, the
+numbering and the chain, stores them append-only (`gov-audit/<relay id>.jsonl`), and alerts on a bad
+record, a gap or a restarted chain (a reinstall: the old chain is kept beside the new one).
+`itai audit export <device> [--decrypt] [--key FILE]` checks the whole chain against the device key
+the controller pins, and with the audit key opens the sealed halves.
+
+**Not done yet.** A metadata alert per `change` operation (the records carry them; the hub does not
+raise an alert for each), E2E1 streams (screen, camera, shell, job logs), key rotation (section 2),
+and the policy version in the capability (devices refresh on a strict session instead).
 
 ## 7. What the hub can and cannot see
 
 | | hub-readable | strict |
 |---|---|---|
 | Who, which device, when, op class, outcome, sizes | yes | yes |
-| Command lines, file names, arguments | yes | no (sealed audit) |
-| File contents, screen, camera, output | yes | no |
+| Command lines, file names, arguments | yes | no: only their SHA-256 (capability) and sealed detail |
+| File contents, screen, camera, output | over E2E1: no; relay: yes | no |
 | Approve in the web dashboard | yes | no (metadata only; approve with `itai`) |
+| Change what a device enforces | yes | only with an approver's countersignature |
 
 ## 8. FIPS
 
@@ -268,7 +314,7 @@ browser does is cryptographically trusted.
   key ceremony: generated offline with `itai audit keygen`, two offline copies, custodian log.
 
 What the customer still owns: their SOC 2 scope, policies, access reviews, the hosting of the hub
-(AppCrane/Caddy and the host), and evidence collection. A `docs/SOC2-CONTROLS.md` maps each
+(AppCrane/Caddy and the host), and evidence collection. `docs/SOC2-CONTROLS.md` maps each
 criterion to the setting and the evidence export.
 
 ## Facts confirmed (2026-12-06, phase 1, `crates/crypto/src/pq.rs`)
@@ -308,6 +354,19 @@ criterion to the setting and the evidence export.
   reaches the relay; an older hub (hello answers 404) falls back to plain only with no pin.
 - `cargo check -p it-ai-agent --features fips` builds the channel on the FIPS module.
 
+## Facts confirmed (2026-12-07, phase 4, strict)
+
+- Locally (hub 3.48.0, agent 3.29.0, `itai`, relay only): `uname -s` (change) ran end to end;
+  `mkdir …` (privileged) was held with a sealed request that `itai approvals show` opened, ran once
+  after `approve`, asked again on the next run, and stopped at `deny`; a plain `/m/exec` through the
+  relay was refused by the device; `rm -rf …` was blocked by the device's own deny-list.
+- The hub's capability log shows `sha256:…` for every strict operation; no command text in
+  `gov-approvals.json`, `gov-state.json` or `gov-audit/`.
+- A policy change (version 2) was refused by a device holding version 1 until `itai policy sign`.
+- `itai audit export --decrypt` verified 11 records and opened them with the audit key; with one
+  record removed and another altered on the hub, it reports the break.
+- Both classifiers pass the same `conformance.json` (29 command lines, 6 deny cases, the defaults).
+
 ## 10. Phases
 
 1. **Primitives** — agent repo done 2026-12-06 (`crates/crypto/src/pq.rs`); hub repo next, with
@@ -319,7 +378,8 @@ criterion to the setting and the evidence export.
 3. **Device identity keys + E2E1** for request/response ops: done 2026-12-06 (agent 3.28.0, hub
    3.47.0); the hub-side `require` policy for HC1 shipped in hub 3.46.0.
 4. **strict:** signed policy, shared classifier with conformance vectors, sealed approvals with
-   `itai approvals`, sealed hash-chained audit with `itai audit export`.
-5. **Streams** (screen, shell, job logs), key rotation, `docs/SOC2-CONTROLS.md`, dashboard views.
+   `itai approvals`, sealed hash-chained audit with `itai audit export`: done 2026-12-07 (agent
+   3.29.0, hub 3.48.0), with `docs/SOC2-CONTROLS.md` and the dashboard's governance panel.
+5. **Streams** (screen, shell, job logs) over E2E1, key rotation, a per-`change` alert.
 
 Each phase ships as its own release pair (agent + hub), compatible both ways with the previous one.

@@ -84,7 +84,7 @@ fn home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default().join(".it-ai")
 }
 
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
@@ -201,8 +201,9 @@ impl E2e {
     }
 
     /// Run `op` on the device end to end. `cap`: the hub's capability for it.
-    pub async fn call(&self, ctl: &crate::Controller, target: &str, dev: &Device, op: &Op, cap: &str) -> Result<reqwest::Response, Failed> {
-        let (meta, body) = inner_request(op, cap, ctl.actor());
+    /// `approval`: a strict-mode grant (`X-IT-AI-Approval`, gov.rs) to send with it.
+    pub async fn call(&self, ctl: &crate::Controller, target: &str, dev: &Device, op: &Op, cap: &str, approval: Option<&str>) -> Result<reqwest::Response, Failed> {
+        let (meta, body) = inner_request(op, cap, ctl.actor(), approval);
         for attempt in 0..2 {
             let (sid, mut s) = match (attempt, self.take(&dev.relay_id)) {
                 (0, Some(x)) => x,
@@ -246,7 +247,9 @@ impl E2e {
 
 /// The agent-shaped request LAN-direct would send, as E2E1's inner meta and body. No `dtok`:
 /// the device takes the session itself as that proof, and the capability as the hub's yes.
-pub fn inner_request(op: &Op, cap: &str, actor: &str) -> (serde_json::Value, Vec<u8>) {
+/// The same op always gives the same method, path and body (the multipart boundary comes from the
+/// content), so a strict-mode approval of one request (gov.rs) matches it when it is sent again.
+pub fn inner_request(op: &Op, cap: &str, actor: &str, approval: Option<&str>) -> (serde_json::Value, Vec<u8>) {
     let q = encode_query(&op.query);
     let path = if q.is_empty() { format!("/{}", op.path) } else { format!("/{}?{q}", op.path) };
     let method = match op.method {
@@ -257,6 +260,9 @@ pub fn inner_request(op: &Op, cap: &str, actor: &str) -> (serde_json::Value, Vec
     let mut headers = vec![(it_ai_cap::HEADER.to_string(), cap.to_string())];
     if !actor.is_empty() {
         headers.push(("X-IT-AI-Actor".to_string(), actor.to_string()));
+    }
+    if let Some(a) = approval {
+        headers.push((it_ai_gov::approval::HEADER.to_string(), a.to_string()));
     }
     let body = match &op.body {
         Body::Empty => Vec::new(),
@@ -269,7 +275,14 @@ pub fn inner_request(op: &Op, cap: &str, actor: &str) -> (serde_json::Value, Vec
             b.clone()
         }
         Body::Multipart { file_name, bytes, fields } => {
-            let boundary = format!("itai-e2e1-{}", it_ai_crypto::hex(&it_ai_crypto::random_bytes::<12>().unwrap_or_default()));
+            let mut h = it_ai_crypto::Sha256::new();
+            h.update(file_name.as_bytes());
+            h.update(bytes);
+            for (k, v) in fields {
+                h.update(k.as_bytes());
+                h.update(v.as_bytes());
+            }
+            let boundary = format!("itai-e2e1-{}", it_ai_crypto::hex(&h.finalize()[..12]));
             headers.push(("Content-Type".into(), format!("multipart/form-data; boundary={boundary}")));
             multipart(&boundary, file_name, bytes, fields)
         }

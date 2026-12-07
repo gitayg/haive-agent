@@ -980,6 +980,24 @@ branch on the build):
 is built (Go's `GOFIPS140`), not on IT-AI; a self-hoster who needs FIPS end to end must put a
 FIPS-mode TLS terminator in front of the hub.
 
+## Strict governance: signed policy, sealed approvals, sealed audit (3.29.0)
+
+With hub 3.48.0 an organization can set `e2e: "strict"`. Then a device holds a policy the hub
+signed (and, for every change after the first, an approver countersigned), decides itself what
+needs approval, and answers privileged requests only end to end:
+
+- Through the hub relay or LAN-direct, privileged requests are refused; the hub is sent only the
+  SHA-256 of a command, never the command.
+- A privileged operation waits for an approver: `itai approvals list`, `show <id>` (opens the sealed
+  request), `approve <id>` or `deny <id>`. The approved request runs once.
+- Every operation leaves a signed, hash-chained record sealed to the org's audit key:
+  `itai audit export <device> --decrypt`.
+- Keys: `itai approvals keygen --name <you>`, `itai audit keygen`. Policy: `itai policy show`,
+  `itai policy sign`.
+
+Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
+[docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
+
 ## End-to-end channel to devices (3.28.0)
 
 With a hub 3.47.0 or newer, the MCP and `itai` reach a device that is not on their LAN through

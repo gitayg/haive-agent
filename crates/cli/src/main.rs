@@ -13,6 +13,7 @@
 use std::process::exit;
 
 mod approval;
+mod gov;
 mod jobs;
 
 use approval::Step;
@@ -21,7 +22,7 @@ use it_ai_direct::reply::{self, Wait};
 use it_ai_direct::{Controller, Op};
 use reqwest::Client;
 
-const VERSION: &str = if it_ai_crypto::FIPS { "2.5.0\nfips: true" } else { "2.5.0" };
+const VERSION: &str = if it_ai_crypto::FIPS { "2.6.0\nfips: true" } else { "2.6.0" };
 
 #[derive(Parser)]
 #[command(name = "itai", version = VERSION,
@@ -83,6 +84,21 @@ enum Cmd {
     },
     /// check an approval request (the id a privileged action printed)
     Approval { id: String },
+    /// strict governance: sealed approval requests (for approvers)
+    Approvals {
+        #[command(subcommand)]
+        cmd: gov::ApprovalsCmd,
+    },
+    /// strict governance: a device's sealed, signed audit chain
+    Audit {
+        #[command(subcommand)]
+        cmd: gov::AuditCmd,
+    },
+    /// strict governance: the hub-signed policy
+    Policy {
+        #[command(subcommand)]
+        cmd: gov::PolicyCmd,
+    },
 }
 
 /// How an action call treats the hub's tiers.
@@ -198,7 +214,8 @@ async fn main() {
         std::process::exit(1)
     });
     let ctl = Controller::new(hub, cli.mtok, cli.owner, build_client(&cli.cafile))
-        .with_password(cli.password);
+        .with_password(cli.password)
+        .with_gov_wait(std::time::Duration::from_secs(cli.wait.unwrap_or(60)));
     let o = Opts { wait: Wait::secs(cli.wait.unwrap_or(60)), dry_run: cli.dry_run };
     let result = match &cli.cmd {
         Cmd::List => cmd_list(&ctl).await,
@@ -207,6 +224,9 @@ async fn main() {
             Ok(Step::Run(_)) => Ok(()),
             Err(e) => Err(e.into()),
         },
+        Cmd::Approvals { cmd } => gov::approvals(&ctl, cmd).await,
+        Cmd::Audit { cmd } => gov::audit_cmd(&ctl, cmd).await,
+        Cmd::Policy { cmd } => gov::policy_cmd(&ctl, cmd).await,
         Cmd::Exec { device, command } => match ctl.resolve(device).await {
             Ok(t) => cmd_exec(&ctl, &t, command, o).await,
             Err(e) => Err(e.into()),

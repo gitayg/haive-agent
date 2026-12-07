@@ -15,11 +15,12 @@ it-ai-cap = { path = "../cap" }
 # and the FIPS provider in a FIPS build (docs/FIPS-MODE.md).
 it-ai-crypto = { path = "../crypto" }
 it-ai-hc1 = { path = "../hc1" }
+it-ai-gov = { path = "../gov" }
 
 [features]
 # A scripted stand-in for the hub, for the client crates' tests.
 test-hub = []
-fips = ["it-ai-crypto/fips", "it-ai-cap/fips", "it-ai-hc1/fips"]
+fips = ["it-ai-crypto/fips", "it-ai-cap/fips", "it-ai-hc1/fips", "it-ai-gov/fips"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }

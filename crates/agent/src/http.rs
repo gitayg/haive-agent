@@ -567,6 +567,24 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
     // Two endpoints bind their capability to the request body, so it is read here
     // and handed down rather than re-read (tiny_http's reader is one-shot). Only
     // those two — an `/upload` body must not be pulled into memory to authorize it.
+    // Strict governance (gov.rs): a privileged endpoint answers only end to end, where this device
+    // classifies, approves and audits it itself. The relay (where the hub decides) and LAN-direct
+    // (where a hub-minted capability decides) are refused. A LAN-only agent with no enrollment
+    // has no policy and is not affected.
+    if !e2e_inner && privileged_path(&path) && !path.starts_with("/e2e/v1/") && !(is_local && cfg.direct_token.is_empty()) {
+        let via = if req.headers().iter().any(|h| h.field.equiv(crate::monitor::VIA_HEADER) && h.value.as_str() == "relay") {
+            "the hub relay"
+        } else if is_local {
+            "loopback"
+        } else {
+            "LAN-direct"
+        };
+        let actor = req.headers().iter().find(|h| h.field.equiv(crate::monitor::ACTOR_HEADER)).map(|h| h.value.as_str().to_string()).unwrap_or_default();
+        if let Some(why) = crate::gov::refuse_plaintext(method.as_str(), &path, &actor, via) {
+            let _ = req.respond(Response::from_string(why).with_status_code(403));
+            return;
+        }
+    }
     let lan_direct = !is_local && !cfg.direct_token.is_empty() && privileged_path(&path);
     let prebody: Option<String> = if method == Method::Post && matches!(path.as_str(), "/exec" | "/input") {
         let mut s = String::new();

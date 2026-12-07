@@ -18,7 +18,7 @@ default = ["screen"]
 screen = ["dep:xcap", "dep:pipewire"]
 # The FIPS build (docs/FIPS-MODE.md): every cryptographic call through the AWS-LC FIPS module
 # (it-ai-crypto), and the self-signed certificate through rcgen's aws-lc-rs backend, not ring.
-fips = ["it-ai-crypto/fips", "it-ai-cap/fips", "it-ai-hc1/fips", "rcgen/aws_lc_rs", "rcgen/fips"]
+fips = ["it-ai-crypto/fips", "it-ai-cap/fips", "it-ai-hc1/fips", "it-ai-gov/fips", "rcgen/aws_lc_rs", "rcgen/fips"]
 
 [dependencies]
 tiny_http = { version = "0.12", features = ["ssl-rustls"] }
@@ -48,6 +48,7 @@ it-ai-cap = { path = "../cap" }
 # SHA-256, HMAC, random bytes, ed25519 verify and the TLS provider (docs/FIPS-MODE.md).
 it-ai-crypto = { path = "../crypto" }
 it-ai-hc1 = { path = "../hc1" }
+it-ai-gov = { path = "../gov" }
 sysinfo = "0.33"
 nokhwa = { version = "0.10", default-features = false, features = ["input-native"] }
 self-replace = "1"

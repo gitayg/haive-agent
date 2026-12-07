@@ -26,6 +26,7 @@ use serde::Deserialize;
 
 pub mod agents_cache;
 pub mod e2e;
+pub mod gov;
 pub mod hc1;
 pub mod op;
 pub mod reply;
@@ -78,6 +79,9 @@ pub struct AgentInfo {
     pub e2e_key: Option<String>,
     #[serde(default)]
     pub e2e_binding: Option<String>,
+    /// Strict governance (gov.rs): the device enforces a strict policy itself.
+    #[serde(default)]
+    pub gov_strict: Option<bool>,
 }
 
 impl AgentInfo {
@@ -112,6 +116,8 @@ pub struct Controller {
     e2e: e2e::E2e,
     /// The hub's ML-DSA-65 key (`/m/pq`), which signs device-key bindings.
     hub_key: tokio::sync::OnceCell<Option<Vec<u8>>>,
+    /// How long to wait for an approver under strict governance (gov.rs); 0 by default.
+    gov_wait: Duration,
 }
 
 impl Controller {
@@ -128,7 +134,15 @@ impl Controller {
             actor: String::new(),
             e2e: e2e::E2e::default(),
             hub_key: tokio::sync::OnceCell::new(),
+            gov_wait: Duration::ZERO,
         }
+    }
+
+    /// How long `call_device` waits for an approver's decision when a strict device holds a
+    /// request for one (gov.rs).
+    pub fn with_gov_wait(mut self, wait: Duration) -> Self {
+        self.gov_wait = wait;
+        self
     }
 
     /// Replace the E2E1 settings (tests; a caller with its own key directory).
@@ -148,6 +162,24 @@ impl Controller {
             .await
             .ok()
             .and_then(|k| k.clone())
+    }
+
+    /// Whether the device behind `target` said it enforces a strict policy (gov.rs), from the
+    /// cached device list.
+    fn device_strict(&self, target: &str) -> bool {
+        self.agents.get(Instant::now()).and_then(|a| a.into_iter().find(|a| a.target() == target)).and_then(|a| a.gov_strict).unwrap_or(false)
+    }
+
+    /// The hub's ML-DSA-65 key, as `/m/pq` gives it (None: an older hub, or unreachable).
+    pub async fn hub_mldsa_key(&self) -> Option<Vec<u8>> {
+        self.hub_key().await
+    }
+
+    /// The ML-DSA-65 key of the device behind `target`, as E2E1 trusts it (the hub's binding,
+    /// then the key pinned in known-devices.json). It signs the device's approval requests and
+    /// audit records.
+    pub async fn device_key(&self, target: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.e2e_device(target).await?.map(|d| d.key))
     }
 
     /// The device behind `target` as E2E1 trusts it, or None when it has no E2E1 (or the hub
@@ -285,7 +317,14 @@ impl Controller {
     /// it must reach the operator unchanged.
     async fn mint_capability(&self, target: &str, op: &str, arg: &str) -> Result<Option<String>, String> {
         let url = self.hub_url("capability", "");
-        let body = serde_json::json!({ "target": target, "op": op, "arg": arg });
+        // A device that enforces strict governance applies the deny-list and tiers itself, and
+        // the capability binds only the argument's SHA-256: the hub is sent that, never the
+        // command line (hub 3.48.0+).
+        let body = if self.device_strict(target) {
+            serde_json::json!({ "target": target, "op": op, "arg_sha256": it_ai_crypto::sha256_hex(arg.as_bytes()) })
+        } else {
+            serde_json::json!({ "target": target, "op": op, "arg": arg })
+        };
         let r = match self.client.post(url).json(&body).send().await {
             Ok(r) => r,
             Err(_) => return Ok(None),
@@ -344,17 +383,37 @@ impl Controller {
         // where the hub files the approval, as on the LAN.
         match self.e2e_device(target).await {
             Ok(Some(dev)) => {
+                // Read now, while the device list is fresh: a device that enforces strict
+                // governance refuses the relay, so a failure here must not go there either
+                // (it would also carry the command to the hub in the clear).
+                let strict = self.device_strict(target);
                 let cap = match it_ai_cap::op_for(&op.path, op.json_body()) {
                     Some((name, arg)) => self.mint_capability(target, name, &arg).await?,
                     None => None,
                 };
                 if let Some(cap) = cap {
-                    match self.e2e.call(self, target, &dev, &op, &cap).await {
-                        Ok(r) => return Ok(r),
+                    // Strict governance: a request an approver has been asked about goes with
+                    // the decision once there is one (gov.rs).
+                    let key = gov::request_key(target, &op);
+                    let grant = match gov::remembered(&key) {
+                        Some(req) => Some(self.gov_grant(&key, &req).await?),
+                        None => None,
+                    };
+                    match self.e2e.call(self, target, &dev, &op, &cap, grant.as_deref()).await {
+                        Ok(r) if r.status() == 428 => return self.gov_held(target, &dev, &op, &key, r).await,
+                        Ok(r) => {
+                            if grant.is_some() {
+                                gov::forget(&key);
+                            }
+                            return Ok(r);
+                        }
                         Err(e2e::Failed::Refused(e)) => return Err(e),
-                        Err(e2e::Failed::NotSent(e) | e2e::Failed::Unknown(e)) if self.e2e.mode == e2e::Mode::Require => return Err(e),
+                        // A device that enforces strict governance refuses the relay anyway.
+                        Err(e2e::Failed::NotSent(e) | e2e::Failed::Unknown(e)) if self.e2e.mode == e2e::Mode::Require || strict => return Err(e),
                         Err(_) => {}
                     }
+                } else if strict && it_ai_cap::op_for(&op.path, op.json_body()).is_some() {
+                    return Err(format!("{target} enforces strict governance and takes /{} only end to end, but the hub granted no capability for it", op.path));
                 } else if self.e2e.mode == e2e::Mode::Require && it_ai_cap::op_for(&op.path, op.json_body()).is_none() {
                     return Err(format!("HIVE_E2E=require: /{} has no end-to-end form; it would go through the hub in the clear", op.path));
                 }
