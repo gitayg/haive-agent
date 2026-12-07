@@ -267,3 +267,12 @@ mod tokens {
         }
     }
 }
+
+#[test]
+fn background_jobs_have_their_own_grants() {
+    let start = serde_json::json!({"cmd": "make build", "cwd": "/src"});
+    assert_eq!(op_for("/jobs/start", Some(&start)), Some(("job_start", "make build".to_string())));
+    assert_eq!(op_for("jobs/stop", None), Some(("job_stop", String::new())));
+    assert_eq!(op_for("/jobs/logs", None), Some(("logs", String::new())));
+    assert_eq!(op_for("/jobs/list", None), Some(("logs", String::new())));
+}

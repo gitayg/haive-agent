@@ -159,6 +159,12 @@ pub fn op_for(path: &str, body: Option<&serde_json::Value>) -> Option<(&'static 
         // Chunked transfer (3.21.0): starting one and each part it carries write
         // the same file surface `upload` covers.
         "upload" | "fetch-file" | "xfer-start" | "xfer-part" => Some(("upload", String::new())),
+        // Background jobs (agent 3.30.0): a job's start carries its command, like `launch`; its
+        // logs and list are reads; stopping one is its own grant. Only a hub that mints these
+        // (3.49.0+) grants them, so an older hub's controllers keep the relay for jobs.
+        "jobs/start" => Some(("job_start", str_field("cmd"))),
+        "jobs/stop" => Some(("job_stop", String::new())),
+        "jobs/logs" | "jobs/list" => Some(("logs", String::new())),
         _ if p.starts_with("shell/") => Some(("shell", String::new())),
         _ => None,
     }

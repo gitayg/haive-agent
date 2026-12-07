@@ -94,13 +94,17 @@ pub fn binding_ok(hub_key: &[u8], relay_id: &str, device_key: &[u8], binding: &[
 }
 
 /// The hub's permission for one controller key to open one session with one device.
-pub fn cap(relay_id: &str, ctl_key: &[u8], kem_pk: &[u8], mode: &str, now: u64) -> Vec<u8> {
-    json!({
+/// `token`: the id of the MCP token the hub opened it for (empty: none), so a device holding a
+/// strict policy applies that token's tiers.
+pub fn cap(relay_id: &str, ctl_key: &[u8], kem_pk: &[u8], mode: &str, token: &str, now: u64) -> Vec<u8> {
+    let mut c = json!({
         "v": 1, "relay_id": relay_id, "ctl_fp": pq::fingerprint(ctl_key),
         "kem_pk_sha256": it_ai_crypto::sha256_hex(kem_pk), "exp": now + CAP_TTL_SECS, "mode": mode,
-    })
-    .to_string()
-    .into_bytes()
+    });
+    if !token.is_empty() {
+        c["token"] = json!(token);
+    }
+    c.to_string().into_bytes()
 }
 
 pub fn cap_message(cap: &[u8]) -> Vec<u8> {
@@ -112,6 +116,8 @@ pub fn cap_message(cap: &[u8]) -> Vec<u8> {
 pub struct Granted {
     pub mode: String,
     pub ctl_fp: String,
+    /// The hub's MCP token id the session was opened for; empty if none.
+    pub token: String,
 }
 
 /// The controller's side of an open in progress.
@@ -216,7 +222,8 @@ pub fn accept(req: &Value, relay_id: &str, hub_keys: &[Vec<u8>], device: &Signin
         "cap": h(&cap), "cap_sig": h(&cap_sig), "sig_d": h(&sig_d),
     });
     let mode = c.get("mode").and_then(|x| x.as_str()).unwrap_or("hub-readable").to_string();
-    Ok((h(&sid), s, answer, Granted { mode, ctl_fp }))
+    let token = c.get("token").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    Ok((h(&sid), s, answer, Granted { mode, ctl_fp, token }))
 }
 
 #[cfg(test)]

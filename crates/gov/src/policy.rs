@@ -40,6 +40,9 @@ pub struct Policy {
     /// `strict` or `hub-readable`.
     pub e2e: String,
     pub tiers: BTreeMap<String, String>,
+    /// Per-token overrides: the hub's MCP token id (named in the session's capability) → action →
+    /// tier. Checked before `tiers`, as the hub does.
+    pub token_tiers: BTreeMap<String, BTreeMap<String, String>>,
     /// None: the default allowlist (`cmdsafety::DEFAULT_SAFE`).
     pub safe_commands: Option<Vec<String>>,
     pub deny_actions: Vec<String>,
@@ -120,14 +123,17 @@ impl Policy {
             .iter()
             .map(|a| json!({"name": a.name, "sig_key": it_ai_crypto::hex(&a.sig_key), "kem_key": it_ai_crypto::hex(&a.kem_key)}))
             .collect();
-        json!({
+        let mut v = json!({
             "v": 1, "org": self.org, "version": self.version, "e2e": self.e2e,
             "tiers": self.tiers, "safe_commands": self.safe_commands,
             "deny_actions": self.deny_actions, "deny_patterns": self.deny_patterns,
             "approvers": approvers, "audit_key": self.audit_key.as_ref().map(|k| it_ai_crypto::hex(k)),
             "issued": self.issued,
-        })
-        .to_string()
+        });
+        if !self.token_tiers.is_empty() {
+            v["token_tiers"] = json!(self.token_tiers);
+        }
+        v.to_string()
     }
 
     pub fn from_body(body: &str) -> Result<Policy, GovError> {
@@ -213,6 +219,22 @@ impl Policy {
                 .map(|m| {
                     m.iter()
                         .filter_map(|(k, t)| t.as_str().map(|t| (k.clone(), t.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            token_tiers: v
+                .get("token_tiers")
+                .and_then(|x| x.as_object())
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(tok, a)| {
+                            let a: BTreeMap<String, String> = a
+                                .as_object()?
+                                .iter()
+                                .filter_map(|(k, t)| t.as_str().map(|t| (k.clone(), t.to_string())))
+                                .collect();
+                            Some((tok.clone(), a))
+                        })
                         .collect()
                 })
                 .unwrap_or_default(),

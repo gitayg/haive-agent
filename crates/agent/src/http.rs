@@ -564,9 +564,10 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
     // only ever REMOVES access from the one path that previously had none of the
     // hub's per-call controls applied to it.
     //
-    // Two endpoints bind their capability to the request body, so it is read here
-    // and handed down rather than re-read (tiny_http's reader is one-shot). Only
-    // those two — an `/upload` body must not be pulled into memory to authorize it.
+    // Three endpoints bind their capability to the request body (`/exec`, `/input`,
+    // `/jobs/start`), so it is read here and handed down rather than re-read (tiny_http's
+    // reader is one-shot). Only those — an `/upload` body must not be pulled into memory to
+    // authorize it.
     // Strict governance (gov.rs): a privileged endpoint answers only end to end, where this device
     // classifies, approves and audits it itself. The relay (where the hub decides) and LAN-direct
     // (where a hub-minted capability decides) are refused. A LAN-only agent with no enrollment
@@ -586,7 +587,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         }
     }
     let lan_direct = !is_local && !cfg.direct_token.is_empty() && privileged_path(&path);
-    let prebody: Option<String> = if method == Method::Post && matches!(path.as_str(), "/exec" | "/input") {
+    let prebody: Option<String> = if method == Method::Post && matches!(path.as_str(), "/exec" | "/input" | "/jobs/start") {
         let mut s = String::new();
         let _ = req.as_reader().read_to_string(&mut s);
         Some(s)
@@ -755,10 +756,10 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
             if !cfg.exec_enabled {
                 json_resp(&serde_json::json!({"ok": false, "error": "remote exec disabled"}), 403)
             } else {
-                let mut b = String::new();
-                let _ = req.as_reader().read_to_string(&mut b);
-                let (v, code) = crate::jobs::start_ep(&b, shell_command);
-                crate::monitor::record_run(&actor, "job", &b, v.to_string().as_bytes());
+                // Read above (`prebody`): a job's capability binds its command.
+                let b = &prebody;
+                let (v, code) = crate::jobs::start_ep(b, shell_command);
+                crate::monitor::record_run(&actor, "job", b, v.to_string().as_bytes());
                 json_resp(&v, code)
             }
         }

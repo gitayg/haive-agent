@@ -19,7 +19,7 @@ const NOW: u64 = 1_800_000_000;
 /// The controller's open as the device receives it: with the hub's capability attached.
 fn with_cap(w: &World, mut body: Value, relay_id: &str, now: u64) -> Value {
     let kem = unhex(body["kem_pk"].as_str().unwrap()).unwrap();
-    let c = cap(relay_id, &w.ctl.public(), &kem, "hub-readable", now);
+    let c = cap(relay_id, &w.ctl.public(), &kem, "hub-readable", "", now);
     let sig = w.hub.sign(&cap_message(&c)).unwrap();
     body["cap"] = json!(it_ai_crypto::hex(&c));
     body["cap_sig"] = json!(it_ai_crypto::hex(&sig));

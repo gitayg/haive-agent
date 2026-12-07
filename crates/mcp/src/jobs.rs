@@ -2,9 +2,11 @@
 // Copyright (c) 2024-2026 Itay Glick
 
 // Background-job tools (docs/JOBS-API.md, "CLI and MCP"): job_start, job_logs,
-// job_stop, job_list. Jobs are relay-only in this version, so these call the
-// hub's `/m/job/*` routes directly rather than `Controller::call_device`.
-use it_ai_direct::op::urlencode;
+// job_stop, job_list. They call the hub's `/m/job/*` routes, except for a device that
+// enforces strict governance (it refuses the relay): there they go end to end through
+// `Controller::call_device` (agent 3.30.0 / hub 3.49.0 grant job capabilities), and the hub
+// sees only the command's SHA-256.
+use it_ai_direct::op::{urlencode, Op};
 use it_ai_direct::reply::Reply;
 use it_ai_direct::Controller;
 use rmcp::handler::server::wrapper::Parameters;
@@ -206,11 +208,16 @@ impl Srv {
         }
         let target = self.resolve(&a.device).await.map_err(jerr)?;
         let body = start_body(&a.command, a.cwd.as_deref(), a.workspace);
-        let mut url = start_url(&self.ctl, &target);
-        if a.dry_run {
-            url.push_str("&dry_run=1");
-        }
-        let (v, note) = match self.settled(send(self, self.client().post(url).json(&body)).await?).await {
+        let reply = if !a.dry_run && self.ctl.enforces_strict(&target).await {
+            self.device_reply(&target, Op::post_json("jobs/start", body).hub_action("job/start"), false).await?
+        } else {
+            let mut url = start_url(&self.ctl, &target);
+            if a.dry_run {
+                url.push_str("&dry_run=1");
+            }
+            send(self, self.client().post(url).json(&body)).await?
+        };
+        let (v, note) = match self.settled(reply).await {
             Ok(x) => x,
             Err(r) => return Ok(r),
         };
@@ -223,7 +230,14 @@ impl Srv {
     #[tool(description = "Read a background job's output from a byte offset. Returns a JSON line with the next `offset`, `running`, `exit_code` and `eof`, then the output text. Call again with the returned offset to read what was written since; stop when eof is true.")]
     async fn job_logs(&self, Parameters(a): Parameters<JobLogsArgs>) -> Result<CallToolResult, ErrorData> {
         let target = self.resolve(&a.device).await.map_err(jerr)?;
-        let (v, _) = match self.settled(send(self, self.client().get(logs_url(&self.ctl, &target, &a.id, a.offset.unwrap_or(0)))).await?).await {
+        let offset = a.offset.unwrap_or(0);
+        let reply = if self.ctl.enforces_strict(&target).await {
+            let op = Op::get("jobs/logs").hub_action("job/logs").query("id", a.id.clone()).query("offset", offset.to_string());
+            self.device_reply(&target, op, false).await?
+        } else {
+            send(self, self.client().get(logs_url(&self.ctl, &target, &a.id, offset))).await?
+        };
+        let (v, _) = match self.settled(reply).await {
             Ok(x) => x,
             Err(r) => return Ok(r),
         };
@@ -236,11 +250,17 @@ impl Srv {
     #[tool(description = "Stop a background job (and its child processes) on the named device.")]
     async fn job_stop(&self, Parameters(a): Parameters<JobIdArgs>) -> Result<CallToolResult, ErrorData> {
         let target = self.resolve(&a.device).await.map_err(jerr)?;
-        let mut url = stop_url(&self.ctl, &target, &a.id);
-        if a.dry_run {
-            url.push_str("&dry_run=1");
-        }
-        let (v, note) = match self.settled(send(self, self.client().post(url)).await?).await {
+        let reply = if !a.dry_run && self.ctl.enforces_strict(&target).await {
+            let op = Op::post_json("jobs/stop", serde_json::json!({})).hub_action("job/stop").query("id", a.id.clone());
+            self.device_reply(&target, op, false).await?
+        } else {
+            let mut url = stop_url(&self.ctl, &target, &a.id);
+            if a.dry_run {
+                url.push_str("&dry_run=1");
+            }
+            send(self, self.client().post(url)).await?
+        };
+        let (v, note) = match self.settled(reply).await {
             Ok(x) => x,
             Err(r) => return Ok(r),
         };
@@ -254,7 +274,12 @@ impl Srv {
     #[tool(description = "List the background jobs on the named device: id, running or exit code, pid, start time (unix secs) and command.")]
     async fn job_list(&self, Parameters(a): Parameters<DeviceArg>) -> Result<CallToolResult, ErrorData> {
         let target = self.resolve(&a.device).await.map_err(jerr)?;
-        let (v, _) = match self.settled(send(self, self.client().get(list_url(&self.ctl, &target))).await?).await {
+        let reply = if self.ctl.enforces_strict(&target).await {
+            self.device_reply(&target, Op::get("jobs/list").hub_action("job/list"), false).await?
+        } else {
+            send(self, self.client().get(list_url(&self.ctl, &target))).await?
+        };
+        let (v, _) = match self.settled(reply).await {
             Ok(x) => x,
             Err(r) => return Ok(r),
         };

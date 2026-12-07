@@ -164,6 +164,17 @@ impl Controller {
             .and_then(|k| k.clone())
     }
 
+    /// Whether `target` enforces strict governance (it refuses the relay), from a fresh device
+    /// list: for the operations that would otherwise go through a hub route.
+    pub async fn enforces_strict(&self, target: &str) -> bool {
+        if self.agents.get(Instant::now()).is_none() {
+            if let Ok(all) = self.agents().await {
+                self.agents.put(Instant::now(), all);
+            }
+        }
+        self.device_strict(target)
+    }
+
     /// Whether the device behind `target` said it enforces a strict policy (gov.rs), from the
     /// cached device list.
     fn device_strict(&self, target: &str) -> bool {

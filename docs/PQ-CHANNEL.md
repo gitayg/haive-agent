@@ -225,14 +225,22 @@ version. **Once a device holds a strict policy, a new version must also be count
 approver the held policy names** (`itai policy show`, `itai policy sign`): the hub alone, or anyone
 holding its key, cannot lower a tier, swap an approver or the audit key, or leave strict mode. The
 first strict policy a device sees is taken on the hub's signature (trust on first use, like the
-hub's key itself). Per-token tier overrides (`token_tiers`) are not in it: the hub still applies
-them before it grants anything, so a token can be held tighter, never looser.
+hub's key itself). From hub 3.49.0 / agent 3.30.0 the per-token tier overrides (`token_tiers`)
+are in the body too, and the session capability names the MCP token it was opened for (`token`),
+so a device applies that token's tier before the global one, as the hub does. Device-token modes
+(`devicetok.rs`) are not: the hub still applies them before it grants anything.
+Hub 3.48.1 adds a pilot: `strict_devices` (relay ids) limits strict governance to those devices;
+the others get 404 from `/relay/gov/policy` and E2E1 sessions to them open as `hub-readable`.
 
 **On the device (a strict policy held).**
 - Every privileged endpoint answers **only end to end**: through the hub relay or LAN-direct it is
   refused with 403 (and audited), so neither the hub nor a hub-minted capability alone runs
   anything. This includes the dashboard's own actions, the live screen and camera streams and the
-  shell, which have no E2E1 form yet (phase 5).
+  interactive shell: browsers have no end-to-end form (no FIPS-validated ML-KEM there), and
+  controllers (`itai`, the MCP) use none of those. Controllers' screenshots, camera snapshots, file
+  operations, commands and (from agent 3.30.0 / hub 3.49.0) background jobs (`job_start`,
+  `job_logs`, `job_list`, `job_stop`, with their own capabilities `job_start`, `logs`, `job_stop`)
+  all have one.
 - Each E2E1 request is classified on the device from the policy, in the hub's order: the deny-list,
   the policy's override for the action, the safe-command allowlist for a free-form command, the
   action's default. `conformance.json` (in `crates/gov` and in the hub) holds cases both sides'
@@ -280,8 +288,15 @@ record, a gap or a restarted chain (a reinstall: the old chain is kept beside th
 the controller pins, and with the audit key opens the sealed halves.
 
 **Not done yet.** A metadata alert per `change` operation (the records carry them; the hub does not
-raise an alert for each), E2E1 streams (screen, camera, shell, job logs), key rotation (section 2),
+raise an alert for each), end-to-end live streams and shell for browsers, key rotation (section 2),
 and the policy version in the capability (devices refresh on a strict session instead).
+
+**Fixed in hub 3.49.0.** A controller on HC1 (the default) asks the hub for its key at `/m/pq`
+through its channel, to check device bindings; before 3.49.0 the hub answered that only outside the
+channel, so such a controller never used E2E1 and took the relay. Device tokens may read and list
+the strict approvals on their own device (`/m/gov/approvals[/get]`), so a controller holding one can
+wait for a decision. After an agent restart, the hub hands requests only to the device's newest
+long-poll (3.48.1), so the first one no longer waits out the dead process's poll.
 
 ## 7. What the hub can and cannot see
 

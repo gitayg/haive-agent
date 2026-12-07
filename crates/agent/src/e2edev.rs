@@ -43,6 +43,8 @@ struct Entry {
     mode: String,
     /// The controller's key fingerprint (its capability's `ctl_fp`): an approval names it.
     ctl_fp: String,
+    /// The hub's MCP token id the session was opened for (its capability's `token`).
+    token: String,
 }
 
 fn sessions() -> &'static Mutex<HashMap<String, Entry>> {
@@ -131,7 +133,7 @@ pub fn open_ep(req: &mut Request, hub_key: Option<Vec<u8>>) -> Resp {
                     m.remove(&oldest);
                 }
             }
-            m.insert(sid, Entry { s, born: Instant::now(), mode: granted.mode, ctl_fp: granted.ctl_fp });
+            m.insert(sid, Entry { s, born: Instant::now(), mode: granted.mode, ctl_fp: granted.ctl_fp, token: granted.token });
             json(&answer, 200)
         }
         Err(e) => json(&serde_json::json!({"ok": false, "error": e.to_string()}), 403),
@@ -210,7 +212,7 @@ fn run_inner(meta: &serde_json::Value, body: &[u8], entry: &Entry, run: impl FnO
         .filter(|(k, _)| !matches!(k.to_ascii_lowercase().as_str(), "host" | "content-length" | "transfer-encoding" | "connection" | "expect"))
         .collect();
     // Strict governance (gov.rs): classified, approved and audited here, on the device.
-    let governed = match crate::gov::gate_inner(method.as_str(), path, &pairs, body, &entry.ctl_fp, &entry.mode) {
+    let governed = match crate::gov::gate_inner(method.as_str(), path, &pairs, body, &entry.ctl_fp, &entry.token, &entry.mode) {
         crate::gov::Gate::Open => None,
         crate::gov::Gate::Run(p) => Some(p),
         crate::gov::Gate::Answer(code, h, b) => return (code, h, b),
@@ -274,7 +276,7 @@ mod tests {
         let ctl = SigningKey::generate().unwrap();
         let (opening, mut body) = e2e::Opening::new("hc-t1", &ctl).unwrap();
         let kem = wire::unhex(body["kem_pk"].as_str().unwrap()).unwrap();
-        let cap = e2e::cap("hc-t1", &ctl.public(), &kem, "hub-readable", now());
+        let cap = e2e::cap("hc-t1", &ctl.public(), &kem, "hub-readable", "", now());
         body["cap"] = serde_json::json!(it_ai_crypto::hex(&cap));
         body["cap_sig"] = serde_json::json!(it_ai_crypto::hex(&hub.sign(&e2e::cap_message(&cap)).unwrap()));
         // Without the hub's key the device refuses; with another hub's, too.

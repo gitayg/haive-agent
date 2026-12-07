@@ -444,3 +444,29 @@ fn the_audit_chain_shows_a_removed_or_changed_record() {
     assert_eq!(audit::Record::from_json(&r.to_json()).unwrap(), r);
     assert!(audit::verify(&[r], &key, "hc-1", &Chain::default()).is_ok());
 }
+
+#[test]
+fn a_tokens_own_tier_comes_before_the_global_one() {
+    let mut p = Policy {
+        version: 1,
+        ..Default::default()
+    };
+    p.tiers.insert("download".into(), "change".into());
+    p.token_tiers
+        .entry("mtk_tight".into())
+        .or_default()
+        .insert("download".into(), "privileged".into());
+    let p = Policy::from_body(&p.to_body()).unwrap();
+    let op = crate::classify::op_of("GET", "/list?path=/tmp", b"");
+    let as_ = |t: &str| crate::classify::classify_as(&p, t, &op, "linux").tier;
+    assert_eq!(as_("mtk_tight"), crate::classify::Tier::Privileged);
+    assert_eq!(as_("mtk_other"), crate::classify::Tier::Change);
+    assert_eq!(as_(""), crate::classify::Tier::Change);
+    // Without per-token tiers the body is what it was (an older device verifies the same bytes).
+    assert!(!Policy {
+        version: 1,
+        ..Default::default()
+    }
+    .to_body()
+    .contains("token_tiers"));
+}

@@ -22,7 +22,7 @@ use it_ai_direct::reply::{self, Wait};
 use it_ai_direct::{Controller, Op};
 use reqwest::Client;
 
-const VERSION: &str = if it_ai_crypto::FIPS { "2.6.0\nfips: true" } else { "2.6.0" };
+const VERSION: &str = if it_ai_crypto::FIPS { "2.6.1\nfips: true" } else { "2.6.1" };
 
 #[derive(Parser)]
 #[command(name = "itai", version = VERSION,

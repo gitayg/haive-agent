@@ -311,6 +311,7 @@ pub fn gate_inner(
     headers: &[(String, String)],
     body: &[u8],
     ctl_fp: &str,
+    token: &str,
     mode: &str,
 ) -> Gate {
     if mode == policy::STRICT && !strict() {
@@ -327,7 +328,7 @@ pub fn gate_inner(
     };
     let actor = header("X-IT-AI-Actor").unwrap_or_default();
     let op = classify::op_of(method, path, body);
-    let class = classify::classify(&p, &op, std::env::consts::OS);
+    let class = classify::classify_as(&p, token, &op, std::env::consts::OS);
     let mut pend = Pending {
         op: op.action.to_string(),
         tier: class.tier,
@@ -641,13 +642,13 @@ mod tests {
         let h = vec![("X-IT-AI-Actor".to_string(), "claude".to_string())];
         // A read-only command runs.
         let ok = br#"{"cmd":"uname -a"}"#;
-        let Gate::Run(run) = gate_inner("POST", "/exec", &h, ok, "ctl", "strict") else {
+        let Gate::Run(run) = gate_inner("POST", "/exec", &h, ok, "ctl", "", "strict") else {
             panic!("uname should run")
         };
         finish(run, 200, br#"{"ok":true,"code":0,"stdout":"Linux"}"#);
         // A privileged one is held for an approver, sealed to them.
         let body = br#"{"cmd":"reboot"}"#;
-        let Gate::Answer(428, _, b) = gate_inner("POST", "/exec", &h, body, "ctl", "strict") else {
+        let Gate::Answer(428, _, b) = gate_inner("POST", "/exec", &h, body, "ctl", "", "strict") else {
             panic!("reboot should need approval")
         };
         let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
@@ -667,16 +668,16 @@ mod tests {
         ));
         // From another controller key: refused. From this one: runs, once.
         assert!(matches!(
-            gate_inner("POST", "/exec", &h2, body, "other", "strict"),
+            gate_inner("POST", "/exec", &h2, body, "other", "", "strict"),
             Gate::Answer(403, ..)
         ));
-        let Gate::Run(run) = gate_inner("POST", "/exec", &h2, body, "ctl", "strict") else {
+        let Gate::Run(run) = gate_inner("POST", "/exec", &h2, body, "ctl", "", "strict") else {
             panic!("approved reboot should run")
         };
         assert_eq!(run.approval_id, meta.id);
         finish(run, 200, br#"{"ok":true,"code":0}"#);
         assert!(matches!(
-            gate_inner("POST", "/exec", &h2, body, "ctl", "strict"),
+            gate_inner("POST", "/exec", &h2, body, "ctl", "", "strict"),
             Gate::Answer(403, ..)
         ));
         // The relay is refused.

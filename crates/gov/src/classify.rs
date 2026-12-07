@@ -200,6 +200,12 @@ pub fn deny_match<'a>(patterns: &'a [String], kind: &str, detail: &str) -> Optio
 /// hub's order: the deny-list, the policy's override for the action, the allowlist for a free-form
 /// command, the action's default. An endpoint with no action is `privileged`.
 pub fn classify(policy: &Policy, op: &Op, platform: &str) -> Class {
+    classify_as(policy, "", op, platform)
+}
+
+/// `classify` for a session the hub opened for MCP token `token` (its id, from the capability):
+/// that token's override in `token_tiers` comes before the global one, as on the hub.
+pub fn classify_as(policy: &Policy, token: &str, op: &Op, platform: &str) -> Class {
     let kind = op.policy_kind.to_ascii_lowercase();
     if policy
         .deny_actions
@@ -215,6 +221,17 @@ pub fn classify(policy: &Policy, op: &Op, platform: &str) -> Class {
         return Class {
             tier: Tier::Blocked,
             reason: format!("blocked by policy (matched '{p}')"),
+        };
+    }
+    if let Some(t) = (!token.is_empty())
+        .then(|| policy.token_tiers.get(token))
+        .flatten()
+        .and_then(|m| m.get(op.action))
+        .and_then(|t| Tier::parse(t))
+    {
+        return Class {
+            tier: t,
+            reason: format!("token override: '{}' is {}", op.action, t.as_str()),
         };
     }
     if let Some(t) = policy.tiers.get(op.action).and_then(|t| Tier::parse(t)) {

@@ -995,6 +995,12 @@ needs approval, and answers privileged requests only end to end:
 - Keys: `itai approvals keygen --name <you>`, `itai audit keygen`. Policy: `itai policy show`,
   `itai policy sign`.
 
+3.30.0 (with hub 3.49.0): background jobs (`job_start`, `job_logs`, `job_list`, `job_stop`) go end
+to end for a strict device; per-token tiers are in the signed policy and applied by the device; and
+controllers on the post-quantum hub channel (the default) now actually use E2E1 (before hub 3.49.0
+they could not fetch the hub key through it and silently took the relay). A pilot list
+(`strict_devices`, hub 3.48.1) limits strict mode to named devices.
+
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
 
