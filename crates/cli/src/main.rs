@@ -16,6 +16,7 @@ mod approval;
 mod gov;
 mod jobs;
 mod shell;
+mod viewer;
 
 use approval::Step;
 use clap::{Parser, Subcommand};
@@ -23,7 +24,7 @@ use it_ai_direct::reply::{self, Wait};
 use it_ai_direct::{Controller, Op};
 use reqwest::Client;
 
-const VERSION: &str = if it_ai_crypto::FIPS { "2.7.0\nfips: true" } else { "2.7.0" };
+const VERSION: &str = if it_ai_crypto::FIPS { "2.8.0\nfips: true" } else { "2.8.0" };
 
 #[derive(Parser)]
 #[command(name = "itai", version = VERSION,
@@ -69,6 +70,21 @@ enum Cmd {
     /// an interactive shell on a device, end to end (never through the hub relay);
     /// Ctrl-] ends it
     Shell { device: String },
+    /// watch a device's screen, end to end (never through the hub relay), in a local page
+    Screen {
+        device: String,
+        #[command(flatten)]
+        view: ViewArgs,
+    },
+    /// watch a device's camera, end to end (never through the hub relay), in a local page
+    Camera {
+        device: String,
+        /// which camera
+        #[arg(long, default_value_t = 0)]
+        index: u32,
+        #[command(flatten)]
+        view: ViewArgs,
+    },
     /// download a file from a device
     Get {
         device: String,
@@ -103,6 +119,28 @@ enum Cmd {
         #[command(subcommand)]
         cmd: gov::PolicyCmd,
     },
+}
+
+#[derive(clap::Args)]
+struct ViewArgs {
+    /// frames per second to ask for (0.1–15)
+    #[arg(long, default_value_t = 4.0)]
+    fps: f64,
+    /// local port for the page (default: any free one)
+    #[arg(long, default_value_t = 0)]
+    port: u16,
+    /// do not open a browser; print the page's address
+    #[arg(long)]
+    no_open: bool,
+    /// take one frame, write it to FILE (JPEG) and exit
+    #[arg(long, value_name = "FILE")]
+    save: Option<String>,
+}
+
+impl ViewArgs {
+    fn opts(&self) -> viewer::Opts {
+        viewer::Opts { fps: self.fps, port: self.port, open: !self.no_open, save: self.save.clone() }
+    }
 }
 
 /// How an action call treats the hub's tiers.
@@ -237,6 +275,14 @@ async fn main() {
         },
         Cmd::Shell { device } => match ctl.resolve(device).await {
             Ok(t) => shell::run(&ctl, &t, o).await,
+            Err(e) => Err(e.into()),
+        },
+        Cmd::Screen { device, view } => match ctl.resolve(device).await {
+            Ok(t) => viewer::run(&ctl, &t, viewer::Source::Screen, view.opts()).await,
+            Err(e) => Err(e.into()),
+        },
+        Cmd::Camera { device, index, view } => match ctl.resolve(device).await {
+            Ok(t) => viewer::run(&ctl, &t, viewer::Source::Camera(*index), view.opts()).await,
             Err(e) => Err(e.into()),
         },
         Cmd::Get { device, remote, local } => match ctl.resolve(device).await {

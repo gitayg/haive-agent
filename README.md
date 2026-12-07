@@ -1007,6 +1007,14 @@ approver like any privileged request; after that only the controller that opened
 and each line typed is its own sealed audit record (outcome `shell-input`). A shell left untouched
 for 30 minutes is closed.
 
+3.32.0: `itai screen <device>` and `itai camera <device> [--index N]` — watch a device end to end
+(never through the hub relay) in a page `itai` serves on 127.0.0.1 under a random path; `--fps`
+(default 4), `--no-open`, `--save FILE` (one frame, then exit). Frames are the device's JPEG
+snapshots fetched one after another, so expect a few per second through the hub. On a strict device
+a viewer is audited as a first record plus a summary every 30 s (outcome `viewed`: how many frames,
+how many bytes). When the hub refuses `itai shell` on a device that is not strict, its message
+(hub 3.51.0) says that an admin can lower the shell tier or turn on strict governance.
+
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
 

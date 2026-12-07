@@ -387,6 +387,66 @@ fn shell_lines(p: &Pending, sid: &str, all: bool) {
     }
 }
 
+/// Screenshots and camera snapshots taken one after another (`itai screen`, `itai camera`): the
+/// first is recorded as it runs; the ones within `VIEW_WINDOW` after a record are counted, and one
+/// record (outcome `viewed`) says how many there were, so a viewer does not write a record a frame.
+const VIEW_WINDOW: Duration = Duration::from_secs(30);
+
+struct Viewing {
+    /// The latest frame's request, for the summary record.
+    last: Pending,
+    /// Frames since the last record.
+    count: u64,
+    bytes_out: usize,
+    recorded: std::time::Instant,
+}
+
+fn views() -> &'static Mutex<HashMap<(String, String), Viewing>> {
+    static V: OnceLock<Mutex<HashMap<(String, String), Viewing>>> = OnceLock::new();
+    V.get_or_init(Default::default)
+}
+
+fn view_record(v: &Viewing) {
+    let mut r = v.last.clone();
+    r.detail = format!("{} more {} in {}s", v.count, if v.last.op == "camera" { "camera frames" } else { "screen frames" }, v.recorded.elapsed().as_secs());
+    audit_bytes(&r, "viewed", 200, v.bytes_out);
+}
+
+/// A frame of a viewer: recorded, or counted toward the next summary.
+fn view_frame(p: &Pending, status: u16, body: &[u8]) {
+    let key = (p.ctl_fp.clone(), p.op.clone());
+    let mut m = views().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = m.get_mut(&key) {
+        if v.recorded.elapsed() < VIEW_WINDOW && status == 200 {
+            v.count += 1;
+            v.bytes_out += body.len();
+            v.last = p.clone();
+            return;
+        }
+        if v.count > 0 {
+            view_record(v);
+        }
+    }
+    m.insert(key, Viewing { last: p.clone(), count: 0, bytes_out: 0, recorded: std::time::Instant::now() });
+    drop(m);
+    audit(p, "ran", status, body);
+}
+
+/// Write the summaries that are due (from the audit sender, every `VIEW_WINDOW`).
+fn flush_views(all: bool) {
+    let mut m = views().lock().unwrap_or_else(|e| e.into_inner());
+    m.retain(|_, v| {
+        if v.count > 0 && (all || v.recorded.elapsed() >= VIEW_WINDOW) {
+            view_record(v);
+            v.count = 0;
+            v.bytes_out = 0;
+            v.recorded = std::time::Instant::now();
+            return true;
+        }
+        v.recorded.elapsed() < VIEW_WINDOW * 4
+    });
+}
+
 fn json_answer(code: u16, v: serde_json::Value) -> Gate {
     Gate::Answer(
         code,
@@ -547,6 +607,7 @@ pub fn finish(p: Pending, status: u16, body: &[u8]) {
         }
         // Reading the screen and resizing it are part of the session the open approved.
         "/shell/read" | "/shell/resize" => {}
+        "/frame" | "/camera" => view_frame(&p, status, body),
         _ => audit(&p, "ran", status, body),
     }
 }
@@ -573,6 +634,15 @@ pub fn refuse_plaintext(method: &str, path: &str, actor: &str, via: &str) -> Opt
 }
 
 fn audit(p: &Pending, outcome: &str, status: u16, body: &[u8]) {
+    audit_with(p, outcome, status, body, body.len())
+}
+
+/// A record whose output is not at hand (a viewer's summary): its size only.
+fn audit_bytes(p: &Pending, outcome: &str, status: u16, bytes_out: usize) {
+    audit_with(p, outcome, status, b"", bytes_out)
+}
+
+fn audit_with(p: &Pending, outcome: &str, status: u16, body: &[u8], bytes_out: usize) {
     let (Some(st), Some(key)) = (STATE.get(), crate::e2edev::key()) else {
         return;
     };
@@ -582,7 +652,7 @@ fn audit(p: &Pending, outcome: &str, status: u16, body: &[u8]) {
         .and_then(|v| v.get("code").and_then(|c| c.as_i64()));
     let sealed = serde_json::json!({
         "method": p.method, "path": p.path, "detail": p.detail, "status": status, "exit_code": exit_code,
-        "output_sha256": it_ai_crypto::sha256_hex(body), "bytes_in": p.bytes_in, "bytes_out": body.len(),
+        "output_sha256": it_ai_crypto::sha256_hex(body), "bytes_in": p.bytes_in, "bytes_out": bytes_out,
     });
     let rid = st.cred.relay_id().to_string();
     let e = Entry {
@@ -679,12 +749,13 @@ fn push_loop() {
             if !*f {
                 f = st
                     .push
-                    .wait_timeout(f, Duration::from_secs(60))
+                    .wait_timeout(f, VIEW_WINDOW)
                     .map(|(g, _)| g)
                     .unwrap_or_else(|e| e.into_inner().0);
             }
             *f = false;
         }
+        flush_views(false);
         loop {
             match push_once(st) {
                 Ok(true) => continue,
@@ -839,6 +910,14 @@ mod tests {
         };
         finish(run, 200, b"closed");
         assert!(matches!(gate_inner("GET", "/shell/read?sid=t9&from=0", &h, b"", "ctl", "", "strict"), Gate::Answer(403, ..)));
+        // A viewer: the first frame is a record, the next ones one summary.
+        for _ in 0..3 {
+            let Gate::Run(run) = gate_inner("GET", "/frame", &h, b"", "ctl", "", "strict") else {
+                panic!("a screenshot is a read")
+            };
+            finish(run, 200, b"\xff\xd8jpeg");
+        }
+        flush_views(true);
         // The audit chain verifies, and holds every outcome; the commands are only in the sealed half.
         let recs: Vec<Record> = std::fs::read_to_string(dir.join(AUDIT_FILE))
             .unwrap()
@@ -871,9 +950,14 @@ mod tests {
                 "shell-input",
                 "shell-input",
                 "shell-closed",
-                "refused-not-owner"
+                "refused-not-owner",
+                "ran",
+                "viewed"
             ]
         );
+        let viewed = recs[14].open(&audit_key).unwrap();
+        assert!(viewed["detail"].as_str().unwrap().starts_with("2 more screen frames"), "{viewed}");
+        assert_eq!(viewed["bytes_out"], 12);
         assert_eq!(recs[9].open(&audit_key).unwrap()["detail"], "ls -la");
         assert_eq!(recs[10].open(&audit_key).unwrap()["detail"], "who\\u{3}ami");
         assert!(!recs.iter().any(|r| r.plain.contains("ls -la")));

@@ -193,7 +193,12 @@ The interactive shell (agent 3.31.0) is ordinary E2E1 requests: `/shell/open`, t
 `/shell/read?sid=…&from=N` (`X-Shell-Ended: 1` once the shell exited and was read out), `/shell/input`,
 `/shell/resize`, `/shell/close`. `itai shell` marks them private: LAN-direct or E2E1, never the relay.
 
-Still to come: screen and camera streams as one sealed message per frame, the same sealed
+`itai screen` / `itai camera` (agent 3.32.0) are the same: the device's JPEG snapshots (`/frame`,
+`/camera`) one request each, shown in a page `itai` serves on 127.0.0.1, so the hub carries every
+frame sealed. On a strict device the first frame is an audit record and the rest are summed up every
+30 s (outcome `viewed`).
+
+Still to come: screen and camera streams as one sealed message per frame (faster than snapshots), the same sealed
 messages straight to the LAN listener, and the controller-key registration against MCP tokens.
 
 ## 5. Governance: `hub-readable` (default)
@@ -403,6 +408,7 @@ criterion to the setting and the evidence export.
 4. **strict:** signed policy, shared classifier with conformance vectors, sealed approvals with
    `itai approvals`, sealed hash-chained audit with `itai audit export`: done 2026-12-07 (agent
    3.29.0, hub 3.48.0), with `docs/SOC2-CONTROLS.md` and the dashboard's governance panel.
-5. **Streams** (screen, camera) over E2E1 (the shell and job logs are done: agent 3.31.0 / 3.30.0), key rotation, a per-`change` alert.
+5. **Streams** (screen, camera) as sealed frames over E2E1 (the shell, job logs and snapshot
+   viewers are done: agent 3.31.0 / 3.30.0 / 3.32.0), key rotation, a per-`change` alert.
 
 Each phase ships as its own release pair (agent + hub), compatible both ways with the previous one.
