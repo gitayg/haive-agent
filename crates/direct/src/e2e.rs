@@ -259,7 +259,7 @@ pub fn inner_request(op: &Op, cap: &str, actor: &str, approval: Option<&str>) ->
     };
     let mut headers = vec![(it_ai_cap::HEADER.to_string(), cap.to_string())];
     if !actor.is_empty() {
-        headers.push(("X-IT-AI-Actor".to_string(), actor.to_string()));
+        headers.push((it_ai_cap::ACTOR_HEADER.to_string(), it_ai_cap::actor_encode(actor)));
     }
     if let Some(a) = approval {
         headers.push((it_ai_gov::approval::HEADER.to_string(), a.to_string()));

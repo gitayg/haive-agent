@@ -61,6 +61,49 @@ use base64::Engine;
 /// The request header a capability travels in.
 pub const HEADER: &str = "X-IT-AI-Capability";
 
+/// `X-IT-AI-Actor`: who acted, a label for the device's monitor and audit (an MCP session is named
+/// like `claude-code · host · pid 1`). HTTP header values are ASCII, and the agent's HTTP clients
+/// refuse any other byte ("Bad Header"), so the label travels percent-encoded: every byte outside
+/// printable ASCII, and `%`, as `%XX` of its UTF-8. Control characters are dropped; at most 80
+/// characters are kept.
+pub const ACTOR_HEADER: &str = "X-IT-AI-Actor";
+
+pub fn actor_encode(label: &str) -> String {
+    let mut out = String::new();
+    for c in label.chars().filter(|c| !c.is_control()).take(80) {
+        if c.is_ascii() && c != '%' {
+            out.push(c);
+        } else {
+            let mut b = [0u8; 4];
+            for x in c.encode_utf8(&mut b).bytes() {
+                out.push_str(&format!("%{x:02X}"));
+            }
+        }
+    }
+    out
+}
+
+/// The label `actor_encode` made (a label sent by an older sender, not encoded, comes back as it is,
+/// unless it holds a `%XX` by chance).
+pub fn actor_decode(value: &str) -> String {
+    let b = value.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |x: u8| (x as char).to_digit(16);
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).chars().filter(|c| !c.is_control()).collect()
+}
+
 /// Tolerance for disagreeing clocks between hub and agent. Applied to both ends
 /// of the window: a token may be up to this far in the future when it arrives,
 /// and stays acceptable this far past its stated expiry.

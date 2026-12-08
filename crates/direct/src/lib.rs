@@ -559,7 +559,7 @@ impl Controller {
         // a request most likely to end up in a log on the way past.
         rb = rb.header(it_ai_cap::HEADER, cap);
         if !self.actor.is_empty() {
-            rb = rb.header("X-IT-AI-Actor", &self.actor);
+            rb = rb.header(it_ai_cap::ACTOR_HEADER, it_ai_cap::actor_encode(&self.actor));
         }
         if let Some(p) = &self.password {
             rb = rb.basic_auth("admin", Some(p));

@@ -1015,6 +1015,11 @@ a viewer is audited as a first record plus a summary every 30 s (outcome `viewed
 how many bytes). When the hub refuses `itai shell` on a device that is not strict, its message
 (hub 3.51.0) says that an admin can lower the shell tier or turn on strict governance.
 
+3.33.0: an actor label that is not plain ASCII (an MCP session is named like
+`claude-code · host · pid 1`) no longer breaks relayed calls with `502 relay self-call failed: Bad
+Header`. `X-IT-AI-Actor` travels percent-encoded (`it_ai_cap::actor_encode`), from the hub (3.53.0)
+and from controllers, and the device decodes it for its monitor and audit.
+
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
 

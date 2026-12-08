@@ -276,3 +276,17 @@ fn background_jobs_have_their_own_grants() {
     assert_eq!(op_for("/jobs/logs", None), Some(("logs", String::new())));
     assert_eq!(op_for("/jobs/list", None), Some(("logs", String::new())));
 }
+
+#[test]
+fn an_actor_label_travels_as_ascii_and_comes_back_whole() {
+    for label in ["claude-code · LMmOS.local · pid 54077 (approved by a36080d0)", "dashboard", "100% sure", "\u{05d0}\u{05d1} · x", ""] {
+        let h = crate::actor_encode(label);
+        assert!(h.bytes().all(|b| (0x20..0x7f).contains(&b)), "{h}");
+        assert_eq!(crate::actor_decode(&h), label);
+    }
+    assert_eq!(crate::actor_encode("a\nb\u{7}c"), "abc");
+    assert_eq!(crate::actor_encode(&"x".repeat(200)).len(), 80);
+    // A label from an older sender, not encoded: unchanged (a stray `%` too).
+    assert_eq!(crate::actor_decode("plain · old"), "plain · old");
+    assert_eq!(crate::actor_decode("50%"), "50%");
+}

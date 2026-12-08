@@ -580,7 +580,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         } else {
             "LAN-direct"
         };
-        let actor = req.headers().iter().find(|h| h.field.equiv(crate::monitor::ACTOR_HEADER)).map(|h| h.value.as_str().to_string()).unwrap_or_default();
+        let actor = req.headers().iter().find(|h| h.field.equiv(crate::monitor::ACTOR_HEADER)).map(|h| it_ai_cap::actor_decode(h.value.as_str())).unwrap_or_default();
         if let Some(why) = crate::gov::refuse_plaintext(method.as_str(), &path, &actor, via) {
             let _ = req.respond(Response::from_string(why).with_status_code(403));
             return;
@@ -607,7 +607,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         .headers()
         .iter()
         .find(|h| h.field.equiv(crate::monitor::ACTOR_HEADER))
-        .map(|h| h.value.as_str().to_string())
+        .map(|h| it_ai_cap::actor_decode(h.value.as_str()))
         .unwrap_or_else(|| if is_local { "hub".to_string() } else { "LAN-direct".to_string() });
     let via_relay = req.headers().iter().any(|h| h.field.equiv(crate::monitor::VIA_HEADER) && h.value.as_str() == "relay");
     crate::monitor::set_via(if via_relay {

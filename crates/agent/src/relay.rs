@@ -197,8 +197,9 @@ pub(crate) fn serve_req(cred: &RelayCred, body: &str, lp: u16) {
     let mut r = ureq::request(&method, &url);
     // Who the hub says sent this (the MCP token's name), for monitor mode's display.
     if let Some(a) = v.get("a").and_then(|x| x.as_str()).filter(|a| !a.is_empty()) {
-        let a: String = a.chars().filter(|c| !c.is_control()).take(80).collect();
-        r = r.set(crate::monitor::ACTOR_HEADER, &a);
+        // Percent-encoded: ureq refuses a header value that is not ASCII (a hub before 3.53.0 sends
+        // the label as it is, `·` and all); an encoded one passes through unchanged.
+        r = r.set(crate::monitor::ACTOR_HEADER, &it_ai_cap::actor_encode(&it_ai_cap::actor_decode(a)));
     }
     r = r.set(crate::monitor::VIA_HEADER, "relay");
     let sent = if crate::relay_body::staged(&v) {

@@ -478,7 +478,7 @@ pub fn gate_inner(
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.clone())
     };
-    let actor = header("X-IT-AI-Actor").unwrap_or_default();
+    let actor = header("X-IT-AI-Actor").map(|a| it_ai_cap::actor_decode(&a)).unwrap_or_default();
     let op = classify::op_of(method, path, body);
     let class = classify::classify_as(&p, token, &op, std::env::consts::OS);
     let mut pend = Pending {

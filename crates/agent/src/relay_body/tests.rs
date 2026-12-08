@@ -294,3 +294,17 @@ fn bf_zero_or_false_is_not_staged() {
         assert_eq!(super::staged(&serde_json::from_str(v).unwrap()), want, "{v}");
     }
 }
+
+#[test]
+fn an_actor_label_that_is_not_ascii_does_not_break_the_self_call() {
+    // An MCP session's label (`claude-code · host · pid 1`): ureq refused it as a header value
+    // ("Bad Header"), so every relayed request from such a session failed with 502.
+    let (base, log) = hub(Serve::Status(500));
+    let (lp, got) = loopback();
+    let (c, dir) = cred(&base, "actor");
+    crate::relay::serve_req(&c, &poll(5, r#","b":"aGVsbG8=","a":"claude-code · host · pid 1 (approved by א)""#), lp);
+    let r = wait(|| replies(&log).into_iter().next());
+    assert!(r.0.split('&').any(|kv| kv == "st=200"), "{} {}", r.0, String::from_utf8_lossy(&r.1));
+    assert_eq!(got.lock().unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
