@@ -28,6 +28,8 @@
 //! Who acted comes from `X-IT-AI-Actor`, set by the relay from the hub's `a` field (the MCP
 //! token's name) or by a LAN-direct caller; it only labels the display, it authorizes nothing.
 
+mod hw;
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -81,6 +83,8 @@ pub struct Event {
     pub text: String,
     pub out: String,
     pub code: Option<i64>,
+    /// Set when `text` is a command decoded from base64 for the display: what it was wrapped in.
+    pub decoded: &'static str,
 }
 
 #[derive(Default)]
@@ -104,6 +108,9 @@ struct State {
     away: Option<Instant>,
     /// The page holds a browser screen wake lock.
     wake_lock: bool,
+    /// A system prompt or dialog has the focus (screenguard::prompt_in_front): leaving the
+    /// window for it does not lock.
+    prompt: Option<String>,
     /// Bumped each time the mode goes on, so an old watchdog stops.
     gen: u64,
 }
@@ -152,7 +159,7 @@ pub fn record(actor: &str, kind: &'static str, text: &str, out: &str, code: Opti
         }
         s.seq += 1;
         let via = VIA.with(|v| v.borrow().clone());
-        let e = Event { seq: s.seq, ts_ms: now_ms(), actor, via, kind, text: text.chars().take(2000).collect(), out: tail(out), code };
+        let e = Event { seq: s.seq, ts_ms: now_ms(), actor, via, kind, text: text.chars().take(2000).collect(), out: tail(out), code, decoded: "" };
         s.events.push_back(e);
         while s.events.len() > KEEP {
             s.events.pop_front();
@@ -258,7 +265,90 @@ pub fn record_run(actor: &str, kind: &'static str, req_body: &str, resp_body: &[
         out = format!("background job {} started; its output goes to the job log", s("id"));
     }
     let code = v.get("code").and_then(|c| c.as_i64()).or_else(|| (v.get("ok").and_then(|x| x.as_bool()) == Some(false)).then_some(-1));
-    record(actor, kind, &cmd, &out, code, Duration::ZERO);
+    match decode_command(&cmd) {
+        Some((shown, how)) => {
+            let n = with(|s| s.seq);
+            record(actor, kind, &shown, &out, code, Duration::ZERO);
+            with(|s| {
+                if let Some(e) = s.events.back_mut().filter(|e| e.seq > n) {
+                    e.decoded = how;
+                }
+            });
+        }
+        None => record(actor, kind, &cmd, &out, code, Duration::ZERO),
+    }
+}
+
+/// A command sent base64-encoded, decoded so the person watching sees what runs: PowerShell's
+/// `-EncodedCommand` (UTF-16LE; any of its accepted spellings: -e, -ec, -enc, …), or a base64
+/// payload the command decodes itself (`echo … | base64 -d | sh`, `[Convert]::FromBase64String`).
+/// None when there is nothing to decode, or it does not decode to text. Display only: what runs
+/// is the command as sent.
+pub fn decode_command(cmd: &str) -> Option<(String, &'static str)> {
+    use base64::Engine;
+    let b64 = |t: &str| base64::engine::general_purpose::STANDARD.decode(t.trim_matches(|c| c == '"' || c == '\'')).ok();
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let ps = words.iter().position(|w| {
+        let l = w.to_ascii_lowercase();
+        let l = l.trim_matches(|c| c == '"' || c == '\'' || c == '&');
+        l.ends_with("powershell") || l.ends_with("powershell.exe") || l.ends_with("pwsh") || l.ends_with("pwsh.exe")
+    });
+    if let Some(i) = ps {
+        for (j, w) in words.iter().enumerate().skip(i + 1) {
+            let flag = w.to_ascii_lowercase();
+            let Some(name) = flag.strip_prefix('-').or_else(|| flag.strip_prefix('/')) else { continue };
+            // PowerShell takes any prefix of -EncodedCommand that is not another parameter's
+            // (-en is -Environment's), and -ec as an alias.
+            if name != "ec" && (name.is_empty() || !"encodedcommand".starts_with(name) || name == "en") {
+                continue;
+            }
+            let Some(bytes) = words.get(j + 1).and_then(|t| b64(t)) else { continue };
+            if let Some(text) = utf16le(&bytes).filter(|t| readable(t)) {
+                return Some((text, "PowerShell -EncodedCommand"));
+            }
+        }
+    }
+    let lower = cmd.to_ascii_lowercase();
+    if !lower.contains("base64") {
+        return None;
+    }
+    // UTF-16 only when the command says so ([Text.Encoding]::Unicode): random bytes too often
+    // read as UTF-16 text.
+    let unicode = lower.contains("unicode");
+    // The longest run of base64 characters that decodes to readable text.
+    let mut best: Option<String> = None;
+    for run in cmd.split(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=')) {
+        if run.len() < 16 || run.chars().all(|c| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        let Some(bytes) = b64(run) else { continue };
+        let text = if unicode { utf16le(&bytes) } else { String::from_utf8(bytes).ok() };
+        if let Some(t) = text.filter(|t| readable(t)) {
+            if best.as_ref().is_none_or(|b| t.len() > b.len()) {
+                best = Some(t);
+            }
+        }
+    }
+    best.map(|t| (t, "base64"))
+}
+
+fn utf16le(b: &[u8]) -> Option<String> {
+    if b.is_empty() || !b.len().is_multiple_of(2) {
+        return None;
+    }
+    let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    String::from_utf16(&u).ok()
+}
+
+/// Text a person can read: no NULs, and almost all printable.
+fn readable(t: &str) -> bool {
+    let t = t.trim();
+    if t.is_empty() || t.contains('\0') {
+        return false;
+    }
+    let n = t.chars().count();
+    let ok = t.chars().filter(|c| !c.is_control() || c.is_whitespace()).count();
+    ok * 100 >= n * 97
 }
 
 /// An agent's note to whoever is watching. `Err` says why it was not shown.
@@ -313,13 +403,15 @@ pub fn front(key: &str, front: bool, wake_lock: Option<bool>) -> bool {
     })
 }
 
+const WINDOW_CLOSED: &str = "the monitor window was closed";
+
 /// Why the watchdog should lock now, if it should.
 fn lock_reason(s: &mut State) -> Option<&'static str> {
     if !s.on || !s.armed {
         return None;
     }
     if s.child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {
-        return Some("the monitor window was closed");
+        return Some(WINDOW_CLOSED);
     }
     if s.away.is_some_and(|t| t.elapsed() >= AWAY_GRACE) {
         return Some("someone switched away from the monitor");
@@ -330,26 +422,46 @@ fn lock_reason(s: &mut State) -> Option<&'static str> {
     None
 }
 
-/// While the mode is on: hold the display on while the window is in front, and lock the
-/// device when someone leaves it.
+/// While the mode is on: hold the display on while the window is in front, keep dialogs above
+/// it, and lock the device when someone leaves it for anything but a prompt.
 fn watchdog(gen: u64) {
     let mut hold = crate::screenguard::Hold::new();
+    let mut prompts = crate::screenguard::Prompts::new();
     loop {
         let (live, want, reason) = with(|s| {
             let live = s.on && s.gen == gen;
             let reason = if live { lock_reason(s) } else { None };
-            if reason.is_some() {
-                s.closed_by_person = true;
+            if s.away.is_none() {
+                s.prompt = None;
             }
             (live, live && s.armed && s.away.is_none(), reason)
         });
         if !live {
             return;
         }
+        // Leaving the window for an elevation prompt or a dialog is not leaving the device:
+        // it waits for the person to answer it, and the grace starts again after.
+        if reason.is_some_and(|w| w != WINDOW_CLOSED) {
+            if let Some(p) = crate::screenguard::prompt_in_front() {
+                with(|s| {
+                    s.away = s.away.map(|_| Instant::now());
+                    s.seen = s.seen.map(|_| Instant::now());
+                    if s.prompt.as_deref() != Some(p.as_str()) {
+                        s.prompt = Some(p.clone());
+                    }
+                });
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+        }
         if let Some(why) = reason {
+            with(|s| s.closed_by_person = true);
             hold.set(false);
             let _ = set(false, &format!("the person at this device ({why})"));
             return;
+        }
+        for t in prompts.tick() {
+            record("this device", "other", &format!("a dialog opened: {t} (shown above the monitor)"), "", None, Duration::ZERO);
         }
         hold.set(want);
         hold.tick();
@@ -366,7 +478,7 @@ fn lock_now(actor: &str) {
     eprintln!("monitor: {text}");
     with(|s| {
         s.seq += 1;
-        let e = Event { seq: s.seq, ts_ms: now_ms(), actor: actor.into(), via: String::new(), kind: "agent", text, out: String::new(), code };
+        let e = Event { seq: s.seq, ts_ms: now_ms(), actor: actor.into(), via: String::new(), kind: "agent", text, out: String::new(), code, decoded: "" };
         s.events.push_back(e);
     });
 }
@@ -382,13 +494,13 @@ pub fn events_json(key: &str, after: u64) -> Option<serde_json::Value> {
             .events
             .iter()
             .filter(|e| e.seq > after)
-            .map(|e| serde_json::json!({"seq": e.seq, "ts": e.ts_ms, "actor": e.actor, "via": e.via, "kind": e.kind, "text": e.text, "out": e.out, "code": e.code}))
+            .map(|e| serde_json::json!({"seq": e.seq, "ts": e.ts_ms, "actor": e.actor, "via": e.via, "kind": e.kind, "text": e.text, "out": e.out, "code": e.code, "decoded": e.decoded}))
             .collect();
         let hub = HUB.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let contact = HUB_CONTACT_MS.load(std::sync::atomic::Ordering::Relaxed);
         Some(serde_json::json!({
             "on": s.on, "closed_by_person": s.closed_by_person, "events": ev, "load": s.load, "device": crate::hostname(),
-            "hub": hub, "hub_contact_ms": contact, "now_ms": now_ms(), "armed": s.armed, "wake_lock": s.wake_lock,
+            "hub": hub, "hub_contact_ms": contact, "now_ms": now_ms(), "armed": s.armed, "wake_lock": s.wake_lock, "prompt": s.prompt,
             "locks": s.armed && LOCK_ON_EXIT.load(std::sync::atomic::Ordering::Relaxed) && crate::screenguard::can_lock(),
         }))
     })
@@ -410,7 +522,7 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
             if was {
                 s.seq += 1;
                 let via = VIA.with(|v| v.borrow().clone());
-                let e = Event { seq: s.seq, ts_ms: now_ms(), actor: actor.into(), via, kind: "agent", text: "turned monitor mode off".into(), out: String::new(), code: None };
+                let e = Event { seq: s.seq, ts_ms: now_ms(), actor: actor.into(), via, kind: "agent", text: "turned monitor mode off".into(), out: String::new(), code: None, decoded: "" };
                 s.events.push_back(e);
             }
             s.on = false;
@@ -492,21 +604,24 @@ pub fn window_status(seen: Option<Duration>) -> String {
 /// CPU (overall and per core), RAM and network (overall and per card) every 2 s while the
 /// mode is on.
 fn sample_load() {
-    use sysinfo::{Networks, System};
+    use sysinfo::{Components, Disks, Networks, System};
     let mut sys = System::new();
     let mut nets = Networks::new_with_refreshed_list();
+    let mut disks = Disks::new_with_refreshed_list();
+    let mut comps = Components::new_with_refreshed_list();
     let mut prev: Option<(u64, u64, Instant)> = None;
     let mut last_list = Instant::now();
     while on() {
         sys.refresh_cpu_usage();
         sys.refresh_memory();
         // A card plugged in or a VPN brought up shows within ~30 s.
-        if last_list.elapsed() >= Duration::from_secs(30) {
-            nets.refresh(true);
+        let relist = last_list.elapsed() >= Duration::from_secs(30);
+        if relist {
             last_list = Instant::now();
-        } else {
-            nets.refresh(false);
         }
+        nets.refresh(relist);
+        disks.refresh(relist);
+        comps.refresh(relist);
         let (rx, tx) = nets.iter().fold((0u64, 0u64), |(r, t), (_, d)| (r + d.total_received(), t + d.total_transmitted()));
         let now = Instant::now();
         let secs = prev.map(|(_, _, at)| now.duration_since(at).as_secs_f64().max(0.1));
@@ -548,6 +663,8 @@ fn sample_load() {
             "rx_bps": rxs,
             "tx_bps": txs,
             "nics": nics.iter().map(Nic::json).collect::<Vec<_>>(),
+            "disks": hw::drives(&disks, secs).iter().map(hw::Drive::json).collect::<Vec<_>>(),
+            "temps": hw::temps(&comps).iter().map(hw::Temp::json).collect::<Vec<_>>(),
         });
         with(|s| s.load = load);
         std::thread::sleep(Duration::from_secs(2));
@@ -782,13 +899,16 @@ pub const PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><tit
 #side{scrollbar-width:thin;scrollbar-color:#3a4358 #0f131c}#side::-webkit-scrollbar{width:9px}#side::-webkit-scrollbar-track{background:#0f131c}#side::-webkit-scrollbar-thumb{background:#3a4358;border-radius:5px}.core b{width:32px;text-align:right;color:#d7dce6;font-weight:500}.bar i.hi{background:#ff7b72}.bar i.mid{background:#f2c94c}
 .nic{border:1px solid #1f2533;border-radius:6px;padding:7px 9px;margin-top:8px}.nic .nm{display:flex;align-items:center;gap:6px;font-weight:600;color:#fff;word-break:break-all}
 .st{font:11px system-ui;padding:0 7px;border-radius:8px;font-weight:500;white-space:nowrap}.st.up{background:#163a26;color:#6fcf97}.st.dn{background:#2a1c1c;color:#ff7b72}
-.nic .d{color:#8a93a6;font-size:12px;word-break:break-all;margin-top:2px}.nic .r{display:flex;gap:14px;margin-top:3px;color:#d7dce6;font-size:12px}#lk{font:12px system-ui,sans-serif;color:#f2c94c}
+.temps{display:grid;grid-template-columns:1fr;gap:2px}.tp{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:#8a93a6}.tp b{color:#d7dce6;font-weight:500}.tp b.warm{color:#f2c94c}.tp b.hot{color:#ff7b72}
+.nic .bar{margin-top:5px}.nic .d{color:#8a93a6;font-size:12px;word-break:break-all;margin-top:2px}.nic .r{display:flex;gap:14px;margin-top:3px;color:#d7dce6;font-size:12px}#lk{font:12px system-ui,sans-serif;color:#f2c94c}
 </style></head><body>
 <div id="top"><b>IT-AI monitor</b><span id="dev"></span><span id="hub"></span><span id="lk"></span><div id="agents"></div><button id="close" onclick="closeMon()" title="Close the monitor and lock the device (Esc)">Close ✕</button></div>
 <div id="main"><div id="log"><div id="empty">Waiting for the first action…</div></div>
 <div id="side"><div class="k">CPU</div><div class="big" id="cpu">–</div><div class="bar"><i id="cpub" style="width:0"></i></div><div class="cores" id="cores"></div>
 <div class="k">RAM</div><div class="big" id="ram">–</div><div id="ramt" style="color:#8a93a6"></div><div class="bar"><i id="ramb" style="width:0"></i></div>
 <div class="k">NETWORK</div><div>↓ <span id="rx">–</span> &nbsp; ↑ <span id="tx">–</span></div><div id="nics"></div>
+<div class="k">DISKS</div><div id="disks"></div>
+<div class="k">TEMPERATURE</div><div id="temps"><span style="color:#5c6577">–</span></div>
 <div class="k">AGENTS (last 10 min)</div><div id="who"></div></div></div>
 <div id="off"><span id="offmsg">Monitor mode is off.</span><br><span style="font:16px system-ui;color:#8a93a6">You can close this window.</span></div>
 <script>
@@ -801,6 +921,12 @@ function gb(n){return (n/1073741824).toFixed(1);}
 function tot(n){if(n<1048576)return (n/1024).toFixed(0)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB';}
 function lvl(p){return p>=85?'hi':p>=60?'mid':'';}
 function cores(c){document.getElementById('cores').innerHTML=(c||[]).map(function(p,i){return '<div class="core"><span class="ci">'+i+'</span><div class="bar"><i class="'+lvl(p)+'" style="width:'+Math.min(100,p)+'%"></i></div><b>'+p+'%</b></div>';}).join('');}
+function disks(l){document.getElementById('disks').innerHTML=(l||[]).map(function(d){var used=d.total?Math.round((d.total-d.avail)*100/d.total):0;
+ return '<div class="nic"><div class="nm">'+esc(d.mount)+'<span style="color:#8a93a6;font-weight:400;font-size:12px">'+esc([d.kind,d.fs,d.removable?'removable':''].filter(Boolean).join(' · '))+'</span></div>'+
+ '<div class="bar"><i class="'+lvl(used)+'" style="width:'+used+'%"></i></div><div class="d">'+used+'% used · '+tot(d.avail)+' free of '+tot(d.total)+(d.name&&d.name!==d.mount?' · '+esc(d.name):'')+'</div>'+
+ '<div class="r"><span>read '+bps(d.read_bps)+'</span><span>write '+bps(d.write_bps)+'</span></div></div>';}).join('')||'<span style="color:#5c6577">none found</span>';}
+function temps(l){document.getElementById('temps').innerHTML=(l&&l.length)?'<div class="temps">'+l.map(function(t){var hot=t.critical?t.c>=t.critical-10:t.c>=85,warm=t.critical?t.c>=t.critical-25:t.c>=70;
+ return '<div class="tp"><span>'+esc(t.label)+'</span><b class="'+(hot?'hot':warm?'warm':'')+'">'+t.c+' °C</b></div>';}).join('')+'</div>':'<span style="color:#5c6577">no sensors this agent can read</span>';}
 function nics(l){document.getElementById('nics').innerHTML=(l||[]).map(function(n){var up=n.state==='up';var sp=n.speed_mbps?(n.speed_mbps>=1000?(n.speed_mbps/1000)+' Gb/s':n.speed_mbps+' Mb/s'):'';
  return '<div class="nic"><div class="nm"><span class="st '+(up?'up':'dn')+'">'+esc(n.state)+'</span>'+esc(n.name)+(sp?'<span style="color:#8a93a6;font-weight:400;font-size:12px">'+sp+'</span>':'')+'</div>'+
  (n.ips&&n.ips.length?'<div class="d">'+n.ips.map(esc).join('<br>')+'</div>':'')+
@@ -809,7 +935,7 @@ function nics(l){document.getElementById('nics').innerHTML=(l||[]).map(function(
 function add(e){var log=document.getElementById('log');var em=document.getElementById('empty');if(em)em.remove();
  var near=log.scrollHeight-log.scrollTop-log.clientHeight<80;SEEN[e.actor]=e.ts;if(e.via)VIA[e.actor]=e.via;var c=col(e.actor);
  var h='<div class="ev"><div class="hd"><span class="t">['+hm(e.ts)+']</span><span class="who" style="color:'+c+'">'+esc(e.actor)+'</span>'+(e.via?'<span class="via">'+esc(e.via)+'</span>':'');
- if(e.kind==='run'||e.kind==='job'){h+='<span class="act">'+(e.kind==='job'?'started a job':'runs')+':</span></div><div class="cmd">'+esc(e.text)+'</div>';if(e.out)h+='<div class="out">'+esc(e.out)+'</div>';if(e.code!==null&&e.code!==undefined)h+='<div class="ex'+(e.code?' bad':'')+'">[exit '+e.code+']</div>';}
+ if(e.kind==='run'||e.kind==='job'){h+='<span class="act">'+(e.kind==='job'?'started a job':'runs')+':</span>'+(e.decoded?'<span class="via" title="sent encoded; shown decoded">decoded from '+esc(e.decoded)+'</span>':'')+'</div><div class="cmd">'+esc(e.text)+'</div>';if(e.out)h+='<div class="out">'+esc(e.out)+'</div>';if(e.code!==null&&e.code!==undefined)h+='<div class="ex'+(e.code?' bad':'')+'">[exit '+e.code+']</div>';}
  else if(e.kind==='note'){h+='<span class="act">says:</span></div><div class="note" style="border-color:'+c+'">'+esc(e.text)+'</div>';}
  else{h+='<span class="act">'+esc(e.text)+'</span></div>';}
  h+='</div>';log.insertAdjacentHTML('beforeend',h);while(log.children.length>400)log.removeChild(log.firstChild);if(near)log.scrollTop=log.scrollHeight;}
@@ -822,8 +948,8 @@ function poll(){wl();fetch('/monitor/events?k='+encodeURIComponent(K)+'&after='+
  if(d.hub){var ago=d.hub_contact_ms?Math.max(0,Math.round((d.now_ms-d.hub_contact_ms)/1000)):-1;document.getElementById('hub').innerHTML='Hub <b style="color:#d7dce6">'+esc(d.hub)+'</b> · '+(ago<0?'<span class="stale">not reached yet</span>':ago<=30?'<span class="ok">connected</span> ('+ago+' s ago)':'<span class="stale">last reached '+ago+' s ago</span>');}(d.events||[]).forEach(function(e){add(e);AFTER=e.seq;});legend();
  var l=d.load||{};if(l.cpu!==undefined){document.getElementById('cpu').textContent=l.cpu+'%';document.getElementById('cpub').style.width=Math.min(100,l.cpu)+'%';
  var p=l.mem_total?Math.round(l.mem_used*100/l.mem_total):0;document.getElementById('ram').textContent=p+'%';document.getElementById('ramt').textContent=gb(l.mem_used)+' / '+gb(l.mem_total)+' GB';document.getElementById('ramb').style.width=p+'%';
- document.getElementById('rx').textContent=bps(l.rx_bps);document.getElementById('tx').textContent=bps(l.tx_bps);cores(l.cores);nics(l.nics);}
- LOCKS=!!d.locks;document.getElementById('lk').textContent=d.locks?'🔒 Closing or leaving this screen locks the device':'';
+ document.getElementById('rx').textContent=bps(l.rx_bps);document.getElementById('tx').textContent=bps(l.tx_bps);cores(l.cores);nics(l.nics);disks(l.disks);temps(l.temps);}
+ LOCKS=!!d.locks;document.getElementById('lk').textContent=d.prompt?('⚠ Waiting for you to answer: '+d.prompt):d.locks?'🔒 Closing or leaving this screen locks the device':'';
  if(!d.on){if(d.closed_by_person)document.getElementById('offmsg').textContent=LOCKS?'Monitor closed. The device is locked.':'Monitor closed.';document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},3000);return;}
  setTimeout(poll,1000);}).catch(function(){setTimeout(poll,3000);});}
 function closeMon(){document.getElementById('offmsg').textContent=LOCKS?'Locking the device…':'Monitor closed.';document.getElementById('off').style.display='flex';fetch('/monitor/close?k='+encodeURIComponent(K),{method:'POST'}).finally(function(){document.getElementById('offmsg').textContent=LOCKS?'Monitor closed. The device is locked.':'Monitor closed.';document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},1500);});}
@@ -939,6 +1065,22 @@ mod tests {
         let last = v["events"].as_array().unwrap().last().unwrap().clone();
         assert!(last["actor"].as_str().unwrap().contains("switched away"), "{last}");
         assert!(with(|s| !s.armed));
+
+        // A base64 command shows decoded, marked as decoded.
+        reset(true);
+        let ps = "Get-Date";
+        let u16: Vec<u8> = ps.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+        let enc = {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(&u16)
+        };
+        record_run("a", "run", &serde_json::json!({"cmd": format!("powershell -enc {enc}")}).to_string(), br#"{"ok":true,"code":0,"stdout":"x"}"#);
+        let v = events_json("k1", 0).unwrap();
+        let last = v["events"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["text"], ps);
+        assert_eq!(last["decoded"], "PowerShell -EncodedCommand");
+        record_run("a", "run", r#"{"cmd":"ls"}"#, br#"{"ok":true,"code":0}"#);
+        assert_eq!(events_json("k1", 0).unwrap()["events"].as_array().unwrap().last().unwrap()["decoded"], "");
         set_via(String::new());
     }
 
@@ -972,6 +1114,33 @@ mod tests {
     }
 
     #[test]
+    fn base64_commands_are_shown_decoded() {
+        use base64::Engine;
+        let e = base64::engine::general_purpose::STANDARD;
+        let ps = "Get-Service | Where-Object { $_.Status -eq 'Running' }";
+        let u16: Vec<u8> = ps.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+        let enc = e.encode(&u16);
+        for flag in ["-EncodedCommand", "-enc", "-e", "-ec", "/encodedcommand", "-ENC"] {
+            for exe in ["powershell", "powershell.exe", "pwsh", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"] {
+                let cmd = format!("{exe} -NoProfile -NonInteractive {flag} {enc}");
+                assert_eq!(decode_command(&cmd), Some((ps.to_string(), "PowerShell -EncodedCommand")), "{cmd}");
+            }
+        }
+        let sh = "apt-get update && apt-get install -y docker.io git";
+        let cmd = format!("echo {} | base64 -d | sudo sh", e.encode(sh));
+        assert_eq!(decode_command(&cmd), Some((sh.to_string(), "base64")));
+        let cmd = format!("powershell -c \"iex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))\"", e.encode("Write-Output hi there friend"));
+        assert_eq!(decode_command(&cmd).map(|x| x.0), Some("Write-Output hi there friend".to_string()));
+        let cmd = format!("powershell -c \"iex ([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{enc}')))\"");
+        assert_eq!(decode_command(&cmd).map(|x| x.0), Some(ps.to_string()));
+        // Nothing to decode, or not text: shown as sent.
+        assert_eq!(decode_command("ls -la /tmp"), None);
+        assert_eq!(decode_command("powershell -NoProfile -Command Get-Date"), None);
+        assert_eq!(decode_command(&format!("echo {} | base64 -d > blob.bin", e.encode([0u8, 1, 2, 3, 255, 254, 0, 9, 8, 7, 6, 5, 4, 3, 2, 1]))), None);
+        assert_eq!(decode_command("sha256sum file.iso | base64"), None);
+    }
+
+    #[test]
     fn network_cards_sort_up_and_busy_first_and_skip_loopback() {
         let n = |name: &str, state: &str, bps: u64| Nic { name: name.into(), state: state.into(), speed_mbps: None, mac: String::new(), mtu: 1500, ips: vec![], rx_bps: bps, tx_bps: 0, rx_total: 0, tx_total: 0 };
         let mut v = vec![n("wlan0", "down", 0), n("eth1", "up", 10), n("docker0", "no address", 0), n("eth0", "up", 900), n("tun0", "up", 10)];
@@ -991,7 +1160,7 @@ mod tests {
     #[test]
     fn the_side_panel_scrolls_and_lists_cores_and_cards() {
         assert!(PAGE.contains("overflow-y:auto"));
-        for needle in ["id=\"cores\"", "id=\"nics\"", "cores(l.cores)", "nics(l.nics)"] {
+        for needle in ["id=\"cores\"", "id=\"nics\"", "cores(l.cores)", "nics(l.nics)", "id=\"disks\"", "disks(l.disks)", "id=\"temps\"", "temps(l.temps)"] {
             assert!(PAGE.contains(needle), "{needle}");
         }
     }

@@ -1023,8 +1023,9 @@ and from controllers, and the device decodes it for its monitor and audit.
 skipped validation, and crafted input could overflow the stack while parsing).
 3.34.0: monitor mode keeps the screen on and unlocked while its window is in front, and leaving
 the window locks the device (see Monitor mode).
-3.35.0: the monitor's side panel shows every core's use and every network card's status, and
-scrolls when it does not fit.
+3.35.0: the monitor's side panel shows every core's use, every network card's status, each disk's
+use and I/O, and the temperatures, and scrolls when it does not fit; base64 commands show decoded;
+prompts and dialogs show above the monitor and do not lock the device.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
@@ -1129,7 +1130,21 @@ lab machine, a demo, a supervised fix: the person watching sees each action as i
 - **Right:** CPU, RAM and network, every 2 seconds: from agent 3.35.0 each core's use (red at 85% and
   over, yellow at 60%) and each network card one by one (up or down, its addresses, MAC, MTU, link
   speed on Linux, current rate and totals; loopback left out, cards that are up and busiest first).
-  The panel scrolls when it does not fit the screen.
+  Also from 3.35.0: each disk (one row per device, system drive first; snap images, overlays and
+  memory file systems left out) with how full it is and its read and write rate, and every
+  temperature sensor the agent can read, hottest first (often none on Windows, where reading the
+  sensors needs admin rights). The panel scrolls when it does not fit the screen.
+- **Commands sent base64-encoded show decoded (3.35.0):** PowerShell's `-EncodedCommand` (any of
+  its spellings) and payloads a command decodes itself (`echo … | base64 -d | sh`,
+  `[Convert]::FromBase64String`), marked "decoded from …". Display only: what runs is the command
+  as sent.
+- **Prompts and dialogs stay visible (3.35.0):** switching from the monitor to an elevation or
+  password prompt, or to a dialog, does not lock the device; the top bar says a prompt is waiting.
+  That is the Windows secure desktop (UAC, Ctrl+Alt+Del), consent.exe, the credential prompt or
+  any dialog window; on macOS SecurityAgent and the other authentication prompts; on Linux a polkit
+  password prompt, or on X11 a dialog window. On Windows a dialog that opens while the monitor is
+  up is made topmost so it shows above it, and put back when the monitor closes (a dialog of an
+  elevated program cannot be moved by the agent).
 - **The person at the device can close it:** the Close button or Esc. That turns monitor mode off;
   an agent's next `monitor_note` gets "the person at this device closed the monitor", and an agent
   can turn it on again with `monitor`.

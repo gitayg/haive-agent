@@ -251,6 +251,23 @@ mod linux {
         (out.status.success() && !id.is_empty()).then_some(id)
     }
 
+    /// On X11: the active window is a dialog (`_NET_WM_WINDOW_TYPE_DIALOG`) or a transient of
+    /// another window.
+    pub fn x11_dialog_in_front() -> Option<String> {
+        let out = |args: &[&str]| std::process::Command::new("xprop").args(args).stderr(std::process::Stdio::null()).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        let root = out(&["-root", "_NET_ACTIVE_WINDOW"])?;
+        let id = root.split_whitespace().last()?.trim_end_matches(',').to_string();
+        if !id.starts_with("0x") || id == "0x0" {
+            return None;
+        }
+        let w = out(&["-id", &id, "_NET_WM_WINDOW_TYPE", "WM_TRANSIENT_FOR", "WM_NAME"])?;
+        let dialog = w.contains("_NET_WM_WINDOW_TYPE_DIALOG") || w.lines().any(|l| l.starts_with("WM_TRANSIENT_FOR") && l.contains("0x"));
+        dialog.then(|| {
+            let name = w.lines().find(|l| l.starts_with("WM_NAME")).and_then(|l| l.split_once('=')).map(|(_, v)| v.trim().trim_matches('"').to_string()).unwrap_or_default();
+            if name.is_empty() { "dialog".to_string() } else { format!("dialog \"{name}\"") }
+        })
+    }
+
     pub fn on_path(p: &str) -> bool {
         std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(p).is_file()))
     }
@@ -307,6 +324,253 @@ mod win {
     }
 }
 
+/// A prompt that has the focus and that the monitor must not count as someone leaving it: an
+/// elevation or password prompt, or a dialog. Some(what it is) when one is in front.
+///
+/// Windows: the secure desktop (UAC, Ctrl+Alt+Del: the agent cannot open the input desktop, or
+/// it is not "Default"), consent.exe / CredentialUIBroker.exe, or a dialog window (`#32770`, or
+/// a window owned by another). macOS: the front app is SecurityAgent, coreautha or
+/// UserNotificationCenter. Linux: a polkit password prompt is open (polkit-agent-helper-1 runs),
+/// or on X11 the active window is a dialog.
+pub fn prompt_in_front() -> Option<String> {
+    #[cfg(windows)]
+    {
+        winprompt::foreground_prompt()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let front = Command::new("lsappinfo").arg("front").stderr(Stdio::null()).output().ok()?;
+        let asn = String::from_utf8_lossy(&front.stdout).trim().to_string();
+        if asn.is_empty() {
+            return None;
+        }
+        let info = Command::new("lsappinfo").args(["info", "-only", "name", &asn]).stderr(Stdio::null()).output().ok()?;
+        let name = String::from_utf8_lossy(&info.stdout).split('=').nth(1).unwrap_or("").trim().trim_matches('"').to_string();
+        mac_prompt_app(&name).then_some(name)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // The helper's name is longer than the 15 characters `pgrep -x` matches, so -f.
+        if run(&["pgrep", "-f", "polkit-agent-helper-1"], Duration::from_secs(2)) {
+            return Some("password prompt (polkit)".into());
+        }
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_some() {
+            return linux::x11_dialog_in_front();
+        }
+        None
+    }
+}
+
+/// macOS apps that are system prompts.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn mac_prompt_app(name: &str) -> bool {
+    matches!(name, "SecurityAgent" | "coreautha" | "UserNotificationCenter" | "CoreServicesUIAgent")
+}
+
+/// Keeps dialogs above the monitor window while it is on (Windows; nothing to do elsewhere):
+/// each new dialog is made topmost, and put back when the monitor closes (`Drop`).
+pub struct Prompts {
+    #[cfg(windows)]
+    raised: Vec<isize>,
+    #[cfg(windows)]
+    last: Option<Instant>,
+}
+
+impl Default for Prompts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Prompts {
+    pub fn new() -> Prompts {
+        Prompts {
+            #[cfg(windows)]
+            raised: Vec::new(),
+            #[cfg(windows)]
+            last: None,
+        }
+    }
+
+    /// Called about once a second; returns the titles of dialogs it has just raised.
+    pub fn tick(&mut self) -> Vec<String> {
+        #[cfg(windows)]
+        {
+            if self.last.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+                return Vec::new();
+            }
+            self.last = Some(Instant::now());
+            winprompt::raise_new_dialogs(&mut self.raised)
+        }
+        #[cfg(not(windows))]
+        Vec::new()
+    }
+}
+
+impl Drop for Prompts {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        winprompt::restore(&self.raised);
+    }
+}
+
+#[cfg(windows)]
+mod winprompt {
+    use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_READOBJECTS, UOI_NAME};
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+        IsWindowVisible, SetWindowPos, GWL_EXSTYLE, GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    };
+
+    /// True while the secure desktop has input (UAC on the secure desktop, Ctrl+Alt+Del, the
+    /// lock screen): a user process cannot open it, or it is not "Default".
+    fn secure_desktop() -> bool {
+        unsafe {
+            let h = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+            if h.is_null() {
+                return true;
+            }
+            let mut buf = [0u16; 64];
+            let mut need = 0u32;
+            let ok = GetUserObjectInformationW(h as _, UOI_NAME, buf.as_mut_ptr().cast(), (buf.len() * 2) as u32, &mut need) != 0;
+            CloseDesktop(h);
+            if !ok {
+                return false;
+            }
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            !String::from_utf16_lossy(&buf[..len]).eq_ignore_ascii_case("default")
+        }
+    }
+
+    fn wstr(f: impl FnOnce(*mut u16, i32) -> i32) -> String {
+        let mut buf = [0u16; 260];
+        let n = f(buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+        String::from_utf16_lossy(&buf[..n.min(buf.len())])
+    }
+
+    fn class(h: HWND) -> String {
+        wstr(|p, n| unsafe { GetClassNameW(h, p, n) })
+    }
+
+    fn title(h: HWND) -> String {
+        wstr(|p, n| unsafe { GetWindowTextW(h, p, n) })
+    }
+
+    fn pid_of(h: HWND) -> u32 {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(h, &mut pid) };
+        pid
+    }
+
+    fn exe_of(pid: u32) -> String {
+        unsafe {
+            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if p.is_null() {
+                return String::new();
+            }
+            let mut buf = [0u16; 520];
+            let mut n = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut n) != 0;
+            CloseHandle(p);
+            if !ok {
+                return String::new();
+            }
+            let path = String::from_utf16_lossy(&buf[..n as usize]);
+            path.rsplit('\\').next().unwrap_or("").to_ascii_lowercase()
+        }
+    }
+
+    /// A dialog: the standard dialog class, or a window owned by another, that does not cover
+    /// the screen and is not a tool window (tooltips, floating palettes).
+    fn is_dialog(h: HWND) -> bool {
+        unsafe {
+            if IsWindowVisible(h) == 0 || IsIconic(h) != 0 {
+                return false;
+            }
+            if (GetWindowLongW(h, GWL_EXSTYLE) as u32) & WS_EX_TOOLWINDOW != 0 {
+                return false;
+            }
+            let c = class(h);
+            if matches!(c.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW") {
+                return false;
+            }
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(h, &mut r);
+            let (w, hh) = (r.right - r.left, r.bottom - r.top);
+            let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            if w <= 40 || hh <= 30 || (w >= sw * 9 / 10 && hh >= sh * 9 / 10) {
+                return false;
+            }
+            c == "#32770" || !GetWindow(h, GW_OWNER).is_null()
+        }
+    }
+
+    pub fn foreground_prompt() -> Option<String> {
+        if secure_desktop() {
+            return Some("Windows secure desktop (a UAC or sign-in prompt)".into());
+        }
+        let h = unsafe { GetForegroundWindow() };
+        if h.is_null() {
+            return None;
+        }
+        let exe = exe_of(pid_of(h));
+        if matches!(exe.as_str(), "consent.exe" | "credentialuibroker.exe" | "logonui.exe") {
+            return Some(format!("Windows prompt ({exe})"));
+        }
+        if is_dialog(h) {
+            let t = title(h);
+            return Some(if t.is_empty() { format!("dialog ({exe})") } else { format!("dialog \"{t}\" ({exe})") });
+        }
+        None
+    }
+
+    unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> BOOL {
+        let v = &mut *(l as *mut Vec<HWND>);
+        v.push(h);
+        1
+    }
+
+    /// Makes each dialog not yet raised topmost (without taking the focus); returns their titles.
+    /// A dialog of a process running at a higher integrity level (an elevated installer) cannot
+    /// be moved by the agent, and stays where it is.
+    pub fn raise_new_dialogs(raised: &mut Vec<isize>) -> Vec<String> {
+        let mut all: Vec<HWND> = Vec::new();
+        unsafe { EnumWindows(Some(collect), &mut all as *mut Vec<HWND> as LPARAM) };
+        raised.retain(|&h| unsafe { IsWindow(h as HWND) != 0 });
+        let me = std::process::id();
+        let mut out = Vec::new();
+        for h in all {
+            if raised.contains(&(h as isize)) || pid_of(h) == me || !is_dialog(h) {
+                continue;
+            }
+            unsafe {
+                if (GetWindowLongW(h, GWL_EXSTYLE) as u32) & WS_EX_TOPMOST != 0 {
+                    continue;
+                }
+                if SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) != 0 {
+                    raised.push(h as isize);
+                    let t = title(h);
+                    out.push(if t.is_empty() { exe_of(pid_of(h)) } else { t });
+                }
+            }
+        }
+        out
+    }
+
+    pub fn restore(raised: &[isize]) {
+        for &h in raised {
+            unsafe {
+                if IsWindow(h as HWND) != 0 {
+                    SetWindowPos(h as HWND, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,6 +586,15 @@ mod tests {
             assert!(!run(&["false"], Duration::from_secs(5)));
         }
         assert!(!run(&["/nonexistent/it-ai-no-such-program"], Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn macos_system_prompts_are_recognised() {
+        assert!(mac_prompt_app("SecurityAgent") && mac_prompt_app("coreautha") && mac_prompt_app("UserNotificationCenter"));
+        assert!(!mac_prompt_app("Finder") && !mac_prompt_app("Google Chrome") && !mac_prompt_app("Terminal"));
+        let mut p = Prompts::new();
+        let _ = p.tick();
+        drop(p);
     }
 
     #[test]
