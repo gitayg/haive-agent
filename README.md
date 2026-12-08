@@ -1026,6 +1026,10 @@ the window locks the device (see Monitor mode).
 3.35.0: the monitor's side panel shows every core's use, every network card's status, each disk's
 use and I/O, and the temperatures, and scrolls when it does not fit; base64 commands show decoded;
 prompts and dialogs show above the monitor and do not lock the device.
+3.35.1: a browser whose launcher hands the window to another process and exits (Ubuntu's snap
+Firefox) no longer counts as the monitor window closing: that locked the device as soon as someone
+clicked the window, and a second `monitor` call opened another window. The window counts as closed
+only when the page also stops polling.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).

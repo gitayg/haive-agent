@@ -404,13 +404,20 @@ pub fn front(key: &str, front: bool, wake_lock: Option<bool>) -> bool {
 }
 
 const WINDOW_CLOSED: &str = "the monitor window was closed";
+/// With the browser process gone, how long without a poll from the page counts as closed.
+const CLOSED_GRACE: Duration = Duration::from_millis(2500);
+/// A page that polled this recently is up, whatever became of the process that opened it.
+const PAGE_UP: Duration = Duration::from_secs(10);
 
 /// Why the watchdog should lock now, if it should.
 fn lock_reason(s: &mut State) -> Option<&'static str> {
     if !s.on || !s.armed {
         return None;
     }
-    if s.child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {
+    // The browser we started has exited AND the page has stopped polling (it polls every
+    // second). A launcher that hands the window to another process and exits (Ubuntu's snap
+    // Firefox, a browser already running) leaves the page polling: that is not a close.
+    if s.child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) && s.seen.is_none_or(|t| t.elapsed() >= CLOSED_GRACE) {
         return Some(WINDOW_CLOSED);
     }
     if s.away.is_some_and(|t| t.elapsed() >= AWAY_GRACE) {
@@ -546,7 +553,9 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
     if port == 0 {
         return Err("agent loopback server not ready".into());
     }
-    let already = with(|s| s.on && s.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))));
+    // Already on: the browser we started still runs, or the page is still polling (the
+    // browser handed the window to another process and its launcher exited).
+    let already = with(|s| s.on && (s.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) || s.seen.is_some_and(|t| t.elapsed() < PAGE_UP)));
     if already {
         record(actor, "agent", "is also watching (monitor mode was already on)", "", None, Duration::ZERO);
         let (seen, armed) = with(|s| (s.seen.map(|t| t.elapsed()), s.armed));
@@ -1107,6 +1116,11 @@ mod tests {
             let mut c = std::process::Command::new("true").spawn().unwrap();
             let _ = c.wait();
             s.child = Some(c);
+            // The launcher exited but the page still polls (snap Firefox hands the window on).
+            assert_eq!(lock_reason(&mut s), None, "an exited launcher with a live page must not lock");
+            s.seen = Some(Instant::now() - CLOSED_GRACE);
+            assert_eq!(lock_reason(&mut s), Some("the monitor window was closed"));
+            s.seen = None;
             assert_eq!(lock_reason(&mut s), Some("the monitor window was closed"));
         }
         s.on = false;
