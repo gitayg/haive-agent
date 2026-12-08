@@ -489,35 +489,133 @@ pub fn window_status(seen: Option<Duration>) -> String {
     }
 }
 
-/// CPU, RAM and network every 2 s while the mode is on.
+/// CPU (overall and per core), RAM and network (overall and per card) every 2 s while the
+/// mode is on.
 fn sample_load() {
     use sysinfo::{Networks, System};
     let mut sys = System::new();
     let mut nets = Networks::new_with_refreshed_list();
     let mut prev: Option<(u64, u64, Instant)> = None;
+    let mut last_list = Instant::now();
     while on() {
         sys.refresh_cpu_usage();
         sys.refresh_memory();
-        nets.refresh(true);
+        // A card plugged in or a VPN brought up shows within ~30 s.
+        if last_list.elapsed() >= Duration::from_secs(30) {
+            nets.refresh(true);
+            last_list = Instant::now();
+        } else {
+            nets.refresh(false);
+        }
         let (rx, tx) = nets.iter().fold((0u64, 0u64), |(r, t), (_, d)| (r + d.total_received(), t + d.total_transmitted()));
         let now = Instant::now();
+        let secs = prev.map(|(_, _, at)| now.duration_since(at).as_secs_f64().max(0.1));
         let (rxs, txs) = match prev {
-            Some((r0, t0, at)) => {
-                let secs = now.duration_since(at).as_secs_f64().max(0.1);
+            Some((r0, t0, _)) => {
+                let secs = secs.unwrap_or(1.0);
                 ((rx.saturating_sub(r0) as f64 / secs) as u64, (tx.saturating_sub(t0) as f64 / secs) as u64)
             }
             None => (0, 0),
         };
         prev = Some((rx, tx, now));
+        let cores: Vec<f32> = sys.cpus().iter().map(|c| c.cpu_usage().round()).collect();
+        let mut nics: Vec<Nic> = nets
+            .iter()
+            .filter(|(name, _)| !is_loopback(name))
+            .map(|(name, d)| {
+                let rate = |n: u64| secs.map(|s| (n as f64 / s) as u64).unwrap_or(0);
+                let ips: Vec<String> = d.ip_networks().iter().map(|n| format!("{}/{}", n.addr, n.prefix)).collect();
+                Nic {
+                    name: name.clone(),
+                    state: nic_state(name, !ips.is_empty()),
+                    speed_mbps: nic_speed(name),
+                    mac: d.mac_address().to_string(),
+                    mtu: d.mtu(),
+                    ips,
+                    rx_bps: rate(d.received()),
+                    tx_bps: rate(d.transmitted()),
+                    rx_total: d.total_received(),
+                    tx_total: d.total_transmitted(),
+                }
+            })
+            .collect();
+        sort_nics(&mut nics);
         let load = serde_json::json!({
             "cpu": sys.global_cpu_usage().round(),
+            "cores": cores,
             "mem_used": sys.used_memory(),
             "mem_total": sys.total_memory(),
             "rx_bps": rxs,
             "tx_bps": txs,
+            "nics": nics.iter().map(Nic::json).collect::<Vec<_>>(),
         });
         with(|s| s.load = load);
         std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// One network card on the monitor's side panel.
+#[derive(Debug, Clone, PartialEq)]
+struct Nic {
+    name: String,
+    /// up | down | dormant | no address | … (Linux: the kernel's operstate)
+    state: String,
+    speed_mbps: Option<u64>,
+    mac: String,
+    mtu: u64,
+    ips: Vec<String>,
+    rx_bps: u64,
+    tx_bps: u64,
+    rx_total: u64,
+    tx_total: u64,
+}
+
+impl Nic {
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name, "state": self.state, "speed_mbps": self.speed_mbps, "mac": self.mac, "mtu": self.mtu,
+            "ips": self.ips, "rx_bps": self.rx_bps, "tx_bps": self.tx_bps, "rx_total": self.rx_total, "tx_total": self.tx_total,
+        })
+    }
+}
+
+fn is_loopback(name: &str) -> bool {
+    name == "lo" || name == "lo0" || name.to_ascii_lowercase().contains("loopback")
+}
+
+/// Cards that are up first (busiest first), then the rest by name.
+fn sort_nics(nics: &mut [Nic]) {
+    nics.sort_by(|a, b| {
+        let up = |n: &Nic| n.state != "up";
+        up(a).cmp(&up(b)).then((b.rx_bps + b.tx_bps).cmp(&(a.rx_bps + a.tx_bps))).then(a.name.cmp(&b.name))
+    });
+}
+
+/// The card's link state: the kernel's on Linux; elsewhere, whether it has an address.
+fn nic_state(name: &str, has_ip: bool) -> String {
+    #[cfg(target_os = "linux")]
+    if let Ok(s) = std::fs::read_to_string(format!("/sys/class/net/{name}/operstate")) {
+        let s = s.trim();
+        // "unknown" is what many virtual and tunnel interfaces report while working.
+        if s != "unknown" {
+            return s.to_string();
+        }
+    }
+    let _ = name;
+    if has_ip { "up" } else { "no address" }.to_string()
+}
+
+/// Link speed in Mb/s (Linux only; none for a link that is down or virtual).
+fn nic_speed(name: &str) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let v: i64 = std::fs::read_to_string(format!("/sys/class/net/{name}/speed")).ok()?.trim().parse().ok()?;
+        (v > 0).then_some(v as u64)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = name;
+        None
     }
 }
 
@@ -667,7 +765,7 @@ pub const PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><tit
 #top{display:flex;align-items:center;gap:16px;padding:10px 16px;border-bottom:1px solid #1f2533;background:#0f131c}
 #top b{font:600 15px system-ui,sans-serif;color:#fff}#dev{color:#8a93a6}#agents{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
 .ag{padding:2px 9px;border-radius:10px;font:12px system-ui,sans-serif;color:#0b0e14}
-#main{display:flex;height:calc(100% - 46px)}#log{flex:4;overflow:auto;padding:12px 16px}#side{flex:1;min-width:220px;border-left:1px solid #1f2533;padding:14px;font:13px system-ui,sans-serif}
+#main{display:flex;height:calc(100% - 46px)}#log{flex:4;overflow:auto;padding:12px 16px}#side{flex:1.3;min-width:280px;max-width:460px;border-left:1px solid #1f2533;padding:14px;font:13px system-ui,sans-serif;overflow-y:auto}
 .ev{margin:0 0 12px}.hd{display:flex;gap:8px;align-items:baseline}.t{color:#5fd0e0}.who{font-weight:600}
 .cmd{white-space:pre-wrap;word-break:break-all;margin:2px 0 0 18px;color:#fff}.cmd:before{content:"$ ";color:#8a93a6}
 .out{white-space:pre-wrap;word-break:break-all;margin:2px 0 0 18px;color:#aab2c0;max-height:18em;overflow:auto}
@@ -678,13 +776,19 @@ pub const PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><tit
 #close{margin-left:12px;background:#1f2533;color:#fff;border:1px solid #2b3346;border-radius:6px;padding:6px 12px;font:13px system-ui,sans-serif;cursor:pointer}#close:hover{background:#2b3346}
 .via{font:11px system-ui,sans-serif;color:#8a93a6;border:1px solid #2b3346;border-radius:8px;padding:0 6px}
 #off{display:none;position:fixed;inset:0;background:#0b0e14ee;color:#fff;font:600 28px system-ui;align-items:center;justify-content:center;text-align:center}
-#empty{color:#5c6577;font:15px system-ui;margin-top:30px}#lk{font:12px system-ui,sans-serif;color:#f2c94c}
+#empty{color:#5c6577;font:15px system-ui;margin-top:30px}
+.cores{display:grid;grid-template-columns:repeat(2,1fr);gap:3px 12px;margin-top:10px}.core{display:flex;align-items:center;gap:6px;font:11px ui-monospace,monospace;color:#5c6577}
+.core .bar{flex:1;margin:0;height:6px}.core .ci{width:18px;text-align:right}
+#side{scrollbar-width:thin;scrollbar-color:#3a4358 #0f131c}#side::-webkit-scrollbar{width:9px}#side::-webkit-scrollbar-track{background:#0f131c}#side::-webkit-scrollbar-thumb{background:#3a4358;border-radius:5px}.core b{width:32px;text-align:right;color:#d7dce6;font-weight:500}.bar i.hi{background:#ff7b72}.bar i.mid{background:#f2c94c}
+.nic{border:1px solid #1f2533;border-radius:6px;padding:7px 9px;margin-top:8px}.nic .nm{display:flex;align-items:center;gap:6px;font-weight:600;color:#fff;word-break:break-all}
+.st{font:11px system-ui;padding:0 7px;border-radius:8px;font-weight:500;white-space:nowrap}.st.up{background:#163a26;color:#6fcf97}.st.dn{background:#2a1c1c;color:#ff7b72}
+.nic .d{color:#8a93a6;font-size:12px;word-break:break-all;margin-top:2px}.nic .r{display:flex;gap:14px;margin-top:3px;color:#d7dce6;font-size:12px}#lk{font:12px system-ui,sans-serif;color:#f2c94c}
 </style></head><body>
 <div id="top"><b>IT-AI monitor</b><span id="dev"></span><span id="hub"></span><span id="lk"></span><div id="agents"></div><button id="close" onclick="closeMon()" title="Close the monitor and lock the device (Esc)">Close ✕</button></div>
 <div id="main"><div id="log"><div id="empty">Waiting for the first action…</div></div>
-<div id="side"><div class="k">CPU</div><div class="big" id="cpu">–</div><div class="bar"><i id="cpub" style="width:0"></i></div>
+<div id="side"><div class="k">CPU</div><div class="big" id="cpu">–</div><div class="bar"><i id="cpub" style="width:0"></i></div><div class="cores" id="cores"></div>
 <div class="k">RAM</div><div class="big" id="ram">–</div><div id="ramt" style="color:#8a93a6"></div><div class="bar"><i id="ramb" style="width:0"></i></div>
-<div class="k">NETWORK</div><div>↓ <span id="rx">–</span></div><div>↑ <span id="tx">–</span></div>
+<div class="k">NETWORK</div><div>↓ <span id="rx">–</span> &nbsp; ↑ <span id="tx">–</span></div><div id="nics"></div>
 <div class="k">AGENTS (last 10 min)</div><div id="who"></div></div></div>
 <div id="off"><span id="offmsg">Monitor mode is off.</span><br><span style="font:16px system-ui;color:#8a93a6">You can close this window.</span></div>
 <script>
@@ -694,6 +798,14 @@ function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;
 function hm(ts){var d=new Date(ts);return d.toTimeString().slice(0,8);}
 function bps(n){if(n<1024)return n+' B/s';if(n<1048576)return (n/1024).toFixed(1)+' KB/s';return (n/1048576).toFixed(1)+' MB/s';}
 function gb(n){return (n/1073741824).toFixed(1);}
+function tot(n){if(n<1048576)return (n/1024).toFixed(0)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB';}
+function lvl(p){return p>=85?'hi':p>=60?'mid':'';}
+function cores(c){document.getElementById('cores').innerHTML=(c||[]).map(function(p,i){return '<div class="core"><span class="ci">'+i+'</span><div class="bar"><i class="'+lvl(p)+'" style="width:'+Math.min(100,p)+'%"></i></div><b>'+p+'%</b></div>';}).join('');}
+function nics(l){document.getElementById('nics').innerHTML=(l||[]).map(function(n){var up=n.state==='up';var sp=n.speed_mbps?(n.speed_mbps>=1000?(n.speed_mbps/1000)+' Gb/s':n.speed_mbps+' Mb/s'):'';
+ return '<div class="nic"><div class="nm"><span class="st '+(up?'up':'dn')+'">'+esc(n.state)+'</span>'+esc(n.name)+(sp?'<span style="color:#8a93a6;font-weight:400;font-size:12px">'+sp+'</span>':'')+'</div>'+
+ (n.ips&&n.ips.length?'<div class="d">'+n.ips.map(esc).join('<br>')+'</div>':'')+
+ '<div class="d">'+esc(n.mac||'')+(n.mtu?' · MTU '+n.mtu:'')+'</div>'+
+ '<div class="r"><span>↓ '+bps(n.rx_bps)+'</span><span>↑ '+bps(n.tx_bps)+'</span><span style="color:#5c6577">'+tot(n.rx_total)+' / '+tot(n.tx_total)+'</span></div></div>';}).join('');}
 function add(e){var log=document.getElementById('log');var em=document.getElementById('empty');if(em)em.remove();
  var near=log.scrollHeight-log.scrollTop-log.clientHeight<80;SEEN[e.actor]=e.ts;if(e.via)VIA[e.actor]=e.via;var c=col(e.actor);
  var h='<div class="ev"><div class="hd"><span class="t">['+hm(e.ts)+']</span><span class="who" style="color:'+c+'">'+esc(e.actor)+'</span>'+(e.via?'<span class="via">'+esc(e.via)+'</span>':'');
@@ -710,7 +822,7 @@ function poll(){wl();fetch('/monitor/events?k='+encodeURIComponent(K)+'&after='+
  if(d.hub){var ago=d.hub_contact_ms?Math.max(0,Math.round((d.now_ms-d.hub_contact_ms)/1000)):-1;document.getElementById('hub').innerHTML='Hub <b style="color:#d7dce6">'+esc(d.hub)+'</b> · '+(ago<0?'<span class="stale">not reached yet</span>':ago<=30?'<span class="ok">connected</span> ('+ago+' s ago)':'<span class="stale">last reached '+ago+' s ago</span>');}(d.events||[]).forEach(function(e){add(e);AFTER=e.seq;});legend();
  var l=d.load||{};if(l.cpu!==undefined){document.getElementById('cpu').textContent=l.cpu+'%';document.getElementById('cpub').style.width=Math.min(100,l.cpu)+'%';
  var p=l.mem_total?Math.round(l.mem_used*100/l.mem_total):0;document.getElementById('ram').textContent=p+'%';document.getElementById('ramt').textContent=gb(l.mem_used)+' / '+gb(l.mem_total)+' GB';document.getElementById('ramb').style.width=p+'%';
- document.getElementById('rx').textContent=bps(l.rx_bps);document.getElementById('tx').textContent=bps(l.tx_bps);}
+ document.getElementById('rx').textContent=bps(l.rx_bps);document.getElementById('tx').textContent=bps(l.tx_bps);cores(l.cores);nics(l.nics);}
  LOCKS=!!d.locks;document.getElementById('lk').textContent=d.locks?'🔒 Closing or leaving this screen locks the device':'';
  if(!d.on){if(d.closed_by_person)document.getElementById('offmsg').textContent=LOCKS?'Monitor closed. The device is locked.':'Monitor closed.';document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},3000);return;}
  setTimeout(poll,1000);}).catch(function(){setTimeout(poll,3000);});}
@@ -857,6 +969,31 @@ mod tests {
         }
         s.on = false;
         assert_eq!(lock_reason(&mut s), None);
+    }
+
+    #[test]
+    fn network_cards_sort_up_and_busy_first_and_skip_loopback() {
+        let n = |name: &str, state: &str, bps: u64| Nic { name: name.into(), state: state.into(), speed_mbps: None, mac: String::new(), mtu: 1500, ips: vec![], rx_bps: bps, tx_bps: 0, rx_total: 0, tx_total: 0 };
+        let mut v = vec![n("wlan0", "down", 0), n("eth1", "up", 10), n("docker0", "no address", 0), n("eth0", "up", 900), n("tun0", "up", 10)];
+        sort_nics(&mut v);
+        let names: Vec<&str> = v.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["eth0", "eth1", "tun0", "docker0", "wlan0"]);
+        assert!(is_loopback("lo") && is_loopback("lo0") && is_loopback("Loopback Pseudo-Interface 1"));
+        assert!(!is_loopback("eth0") && !is_loopback("wlo1"));
+        assert_eq!(nic_state("it-ai-no-such-if", true), "up");
+        assert_eq!(nic_state("it-ai-no-such-if", false), "no address");
+        assert_eq!(nic_speed("it-ai-no-such-if"), None);
+        let j = v[0].json();
+        assert_eq!(j["name"], "eth0");
+        assert_eq!(j["rx_bps"], 900);
+    }
+
+    #[test]
+    fn the_side_panel_scrolls_and_lists_cores_and_cards() {
+        assert!(PAGE.contains("overflow-y:auto"));
+        for needle in ["id=\"cores\"", "id=\"nics\"", "cores(l.cores)", "nics(l.nics)"] {
+            assert!(PAGE.contains(needle), "{needle}");
+        }
     }
 
     #[test]

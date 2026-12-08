@@ -1023,6 +1023,8 @@ and from controllers, and the device decodes it for its monitor and audit.
 skipped validation, and crafted input could overflow the stack while parsing).
 3.34.0: monitor mode keeps the screen on and unlocked while its window is in front, and leaving
 the window locks the device (see Monitor mode).
+3.35.0: the monitor's side panel shows every core's use and every network card's status, and
+scrolls when it does not fit.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
@@ -1124,7 +1126,10 @@ lab machine, a demo, a supervised fix: the person watching sees each action as i
   the hub relay or LAN-direct (with its address); a local program shows as "this machine".
 - **Which hub:** the top bar names the hub and whether the device is connected to it (heard from it
   in the last 30 s) or when it last was.
-- **Right:** CPU, RAM and network, every 2 seconds.
+- **Right:** CPU, RAM and network, every 2 seconds: from agent 3.35.0 each core's use (red at 85% and
+  over, yellow at 60%) and each network card one by one (up or down, its addresses, MAC, MTU, link
+  speed on Linux, current rate and totals; loopback left out, cards that are up and busiest first).
+  The panel scrolls when it does not fit the screen.
 - **The person at the device can close it:** the Close button or Esc. That turns monitor mode off;
   an agent's next `monitor_note` gets "the person at this device closed the monitor", and an agent
   can turn it on again with `monitor`.
