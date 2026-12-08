@@ -690,10 +690,17 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
                 json_resp(&serde_json::json!({"ok": false}), 403)
             }
         }
+        (Method::Post, "/monitor/away") if is_local => {
+            let ok = crate::monitor::front(&query_val(&url, "k").unwrap_or_default(), false, None);
+            json_resp(&serde_json::json!({"ok": ok}), if ok { 200 } else { 403 })
+        }
         (Method::Get, "/monitor/view") if is_local => Response::from_string(crate::monitor::PAGE).with_header(hdr("Content-Type", "text/html; charset=utf-8")),
         (Method::Get, "/monitor/events") if is_local => {
             let k = query_val(&url, "k").unwrap_or_default();
             let after = query_val(&url, "after").and_then(|a| a.parse().ok()).unwrap_or(0);
+            if let Some(f) = query_val(&url, "front") {
+                crate::monitor::front(&k, f == "1", query_val(&url, "wl").map(|w| w == "1"));
+            }
             match crate::monitor::events_json(&k, after) {
                 Some(v) => json_resp(&v, 200),
                 None => json_resp(&serde_json::json!({"ok": false}), 403),

@@ -45,6 +45,7 @@ mod xfer;
 mod tray;
 mod schedule;
 mod screen;
+mod screenguard;
 mod securedesk;
 mod shell;
 mod tls;

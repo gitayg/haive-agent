@@ -1021,6 +1021,8 @@ Header`. `X-IT-AI-Actor` travels percent-encoded (`it_ai_cap::actor_encode`), fr
 and from controllers, and the device decodes it for its monitor and audit.
 3.33.1: serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650: a `RawValue` read from a map
 skipped validation, and crafted input could overflow the stack while parsing).
+3.34.0: monitor mode keeps the screen on and unlocked while its window is in front, and leaving
+the window locks the device (see Monitor mode).
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
@@ -1138,6 +1140,23 @@ desktop: a Windows agent installed as the boot service (`--install`, session 0) 
 the mode is turned on, so another local user cannot read the log. Needs hub 3.44.0: the hub sends
 the actor with each relayed request (`a`), and the MCP sends `X-IT-AI-Actor` on LAN-direct calls.
 Older agents answer the hub's `/m/monitor` with a clear "update the agent" error.
+
+**A screen saver that locks (agent 3.34.0).** Once the monitor window has been in front (focused
+and visible), the display stays on and the session does not lock on idle for as long as it stays
+in front: the page takes a browser screen wake lock, and the agent holds its own (Windows
+`SetThreadExecutionState`, macOS `caffeinate`, Linux `gnome-session-inhibit` or `systemd-inhibit`).
+Leaving it in any way locks the device with the OS's own lock screen, so getting back to the
+desktop takes the user's login password (or whatever that lock screen accepts: PIN, Touch ID, a
+smart card); the agent never sees a password. What locks it: Esc or the Close button; switching
+to another window or desktop for more than 1.5 s; the browser closing, crashing or hanging (no
+poll for 8 s); and an agent turning the mode off. Locking uses `LockWorkStation` on Windows, the
+login framework's `SACLockScreenImmediate` on macOS (then Ctrl+Cmd+Q, then display sleep), and
+`loginctl lock-session` on Linux (then the GNOME or freedesktop screen saver, `xdg-screensaver`,
+`dm-tool`); each lock, or a failure to lock, is a line on the record. Until someone has brought
+the window to the front (a browser started in the background may open behind other windows),
+nothing is held and nothing locks, and `monitor` says so. The top bar shows "Closing or leaving
+this screen locks the device" while it applies; the hub's answer to `monitor` says whether this
+device can lock at all.
 
 ## Push a local file onto a device
 

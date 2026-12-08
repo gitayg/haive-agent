@@ -16,7 +16,12 @@
 //! `IT_AI_MONITOR_BROWSER` names a browser to use instead (Chromium flags: `--kiosk --app=URL`).
 //!
 //! The person at the device can close it (the Close button, or Esc): that turns the mode off,
-//! and an agent's next note is told the person closed it. Each line says how its agent reached
+//! and an agent's next note is told the person closed it.
+//!
+//! A screen saver (agent 3.34.0, screenguard.rs): once the window has been in front, the display
+//! stays on and the session does not lock while it stays in front; leaving it in any way (Esc,
+//! Close, switching to another window, closing or killing the browser, an agent turning the mode
+//! off) locks the device with the OS lock screen, so the desktop takes the login password. Each line says how its agent reached
 //! the device (through the hub relay, or LAN-direct from an address), and the top bar names the
 //! hub and when the device last heard from it.
 //!
@@ -46,6 +51,10 @@ thread_local! {
 pub fn set_via(via: String) {
     VIA.with(|v| *v.borrow_mut() = via);
 }
+
+/// Leaving the window locks the device (off only in this module's tests, which must not
+/// lock the machine running them).
+static LOCK_ON_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(!cfg!(test));
 
 /// The hub this agent works for, and when it last answered (ms since the epoch; 0 = not yet).
 static HUB: Mutex<String> = Mutex::new(String::new());
@@ -88,6 +97,15 @@ struct State {
     closed_by_person: bool,
     /// When the window last fetched events: proof the page is up and drawing.
     seen: Option<Instant>,
+    /// The window has been in front (focused and visible) since the mode went on: from then
+    /// on, leaving it locks the device.
+    armed: bool,
+    /// The window is not in front, since then (cleared when it is again).
+    away: Option<Instant>,
+    /// The page holds a browser screen wake lock.
+    wake_lock: bool,
+    /// Bumped each time the mode goes on, so an old watchdog stops.
+    gen: u64,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -262,10 +280,95 @@ pub fn note(actor: &str, text: &str) -> Result<(), &'static str> {
 pub fn close_by_person(key: &str) -> bool {
     let ok = with(|s| s.on && !s.key.is_empty() && ct_eq(key, &s.key));
     if ok {
-        let _ = set(false, "the person at this device");
         with(|s| s.closed_by_person = true);
+        let _ = set(false, "the person at this device");
     }
     ok
+}
+
+/// How long the window may be out of front before the device locks (a blur that comes
+/// straight back, such as a notification taking focus for a moment, does not lock).
+const AWAY_GRACE: Duration = Duration::from_millis(1500);
+/// How long the page may go without polling (it polls every second) before the device locks:
+/// the browser closed, was killed, or hung.
+const SILENT_GRACE: Duration = Duration::from_secs(8);
+
+/// The page says whether it is in front (focused and visible), on each poll and at once on a
+/// blur (`/monitor/away`). Ignored without the key.
+pub fn front(key: &str, front: bool, wake_lock: Option<bool>) -> bool {
+    with(|s| {
+        if !s.on || s.key.is_empty() || !ct_eq(key, &s.key) {
+            return false;
+        }
+        if front {
+            s.armed = true;
+            s.away = None;
+        } else if s.armed && s.away.is_none() {
+            s.away = Some(Instant::now());
+        }
+        if let Some(w) = wake_lock {
+            s.wake_lock = w;
+        }
+        true
+    })
+}
+
+/// Why the watchdog should lock now, if it should.
+fn lock_reason(s: &mut State) -> Option<&'static str> {
+    if !s.on || !s.armed {
+        return None;
+    }
+    if s.child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {
+        return Some("the monitor window was closed");
+    }
+    if s.away.is_some_and(|t| t.elapsed() >= AWAY_GRACE) {
+        return Some("someone switched away from the monitor");
+    }
+    if s.seen.is_some_and(|t| t.elapsed() >= SILENT_GRACE) {
+        return Some("the monitor window stopped responding");
+    }
+    None
+}
+
+/// While the mode is on: hold the display on while the window is in front, and lock the
+/// device when someone leaves it.
+fn watchdog(gen: u64) {
+    let mut hold = crate::screenguard::Hold::new();
+    loop {
+        let (live, want, reason) = with(|s| {
+            let live = s.on && s.gen == gen;
+            let reason = if live { lock_reason(s) } else { None };
+            if reason.is_some() {
+                s.closed_by_person = true;
+            }
+            (live, live && s.armed && s.away.is_none(), reason)
+        });
+        if !live {
+            return;
+        }
+        if let Some(why) = reason {
+            hold.set(false);
+            let _ = set(false, &format!("the person at this device ({why})"));
+            return;
+        }
+        hold.set(want);
+        hold.tick();
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Lock the device and say so on the record.
+fn lock_now(actor: &str) {
+    let (text, code) = match crate::screenguard::lock() {
+        Ok(how) => (format!("locked the device ({how})"), None),
+        Err(e) => (format!("could not lock the device: {e}"), Some(-1)),
+    };
+    eprintln!("monitor: {text}");
+    with(|s| {
+        s.seq += 1;
+        let e = Event { seq: s.seq, ts_ms: now_ms(), actor: actor.into(), via: String::new(), kind: "agent", text, out: String::new(), code };
+        s.events.push_back(e);
+    });
 }
 
 /// The page's poll: events after `after`, whether the mode is still on, and the load.
@@ -285,7 +388,8 @@ pub fn events_json(key: &str, after: u64) -> Option<serde_json::Value> {
         let contact = HUB_CONTACT_MS.load(std::sync::atomic::Ordering::Relaxed);
         Some(serde_json::json!({
             "on": s.on, "closed_by_person": s.closed_by_person, "events": ev, "load": s.load, "device": crate::hostname(),
-            "hub": hub, "hub_contact_ms": contact, "now_ms": now_ms(),
+            "hub": hub, "hub_contact_ms": contact, "now_ms": now_ms(), "armed": s.armed, "wake_lock": s.wake_lock,
+            "locks": s.armed && LOCK_ON_EXIT.load(std::sync::atomic::Ordering::Relaxed) && crate::screenguard::can_lock(),
         }))
     })
 }
@@ -298,8 +402,11 @@ fn ct_eq(a: &str, b: &str) -> bool {
 /// for the hub.
 pub fn set(enable: bool, actor: &str) -> Result<String, String> {
     if !enable {
-        let child = with(|s| {
+        let (child, lock) = with(|s| {
             let was = s.on;
+            let lock = was && s.armed;
+            s.armed = false;
+            s.away = None;
             if was {
                 s.seq += 1;
                 let via = VIA.with(|v| v.borrow().clone());
@@ -307,11 +414,15 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
                 s.events.push_back(e);
             }
             s.on = false;
-            s.child.take()
+            (s.child.take(), lock)
         });
         if let Some(mut c) = child {
             let _ = c.kill();
             let _ = c.wait();
+        }
+        if lock && LOCK_ON_EXIT.load(std::sync::atomic::Ordering::Relaxed) {
+            lock_now(actor);
+            return Ok("monitor mode off; the device is locked".into());
         }
         return Ok("monitor mode off".into());
     }
@@ -326,26 +437,38 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
     let already = with(|s| s.on && s.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))));
     if already {
         record(actor, "agent", "is also watching (monitor mode was already on)", "", None, Duration::ZERO);
-        return Ok(format!("monitor mode already on; {}", window_status(with(|s| s.seen.map(|t| t.elapsed())))));
+        let (seen, armed) = with(|s| (s.seen.map(|t| t.elapsed()), s.armed));
+        let front = if armed { "; it has been in front, so leaving it locks the device" } else { "; nobody has brought it to the front yet, so the screen may still lock on its own" };
+        return Ok(format!("monitor mode already on; {}{front}", window_status(seen)));
     }
     let key = it_ai_crypto::random_bytes::<16>().map_err(|e| e.to_string())?.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let url = format!("http://127.0.0.1:{port}/monitor/view?k={key}");
-    let start_sampler = with(|s| {
+    let (start_sampler, gen) = with(|s| {
         let was = s.on;
         s.on = true;
         s.closed_by_person = false;
         s.key = key.clone();
         s.seen = None;
-        !was
+        s.armed = false;
+        s.away = None;
+        s.wake_lock = false;
+        s.gen += 1;
+        (!was, s.gen)
     });
     if start_sampler {
         std::thread::spawn(sample_load);
     }
+    std::thread::spawn(move || watchdog(gen));
     record(actor, "agent", "turned monitor mode on", "", None, Duration::ZERO);
     match open_window(&url) {
         Ok((child, how)) => {
             with(|s| s.child = child);
-            Ok(format!("monitor mode on ({how})"))
+            let lock = if crate::screenguard::can_lock() {
+                "while its window is in front the screen stays on and does not lock; leaving it (Esc, Close, switching away) locks the device"
+            } else {
+                "this desktop has no lock command the agent can use (loginctl, GNOME/freedesktop screen saver), so leaving the window will not lock it"
+            };
+            Ok(format!("monitor mode on ({how}); {lock}"))
         }
         Err(e) => {
             with(|s| s.on = false);
@@ -555,9 +678,9 @@ pub const PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><tit
 #close{margin-left:12px;background:#1f2533;color:#fff;border:1px solid #2b3346;border-radius:6px;padding:6px 12px;font:13px system-ui,sans-serif;cursor:pointer}#close:hover{background:#2b3346}
 .via{font:11px system-ui,sans-serif;color:#8a93a6;border:1px solid #2b3346;border-radius:8px;padding:0 6px}
 #off{display:none;position:fixed;inset:0;background:#0b0e14ee;color:#fff;font:600 28px system-ui;align-items:center;justify-content:center;text-align:center}
-#empty{color:#5c6577;font:15px system-ui;margin-top:30px}
+#empty{color:#5c6577;font:15px system-ui;margin-top:30px}#lk{font:12px system-ui,sans-serif;color:#f2c94c}
 </style></head><body>
-<div id="top"><b>IT-AI monitor</b><span id="dev"></span><span id="hub"></span><div id="agents"></div><button id="close" onclick="closeMon()" title="Close the monitor (Esc)">Close ✕</button></div>
+<div id="top"><b>IT-AI monitor</b><span id="dev"></span><span id="hub"></span><span id="lk"></span><div id="agents"></div><button id="close" onclick="closeMon()" title="Close the monitor and lock the device (Esc)">Close ✕</button></div>
 <div id="main"><div id="log"><div id="empty">Waiting for the first action…</div></div>
 <div id="side"><div class="k">CPU</div><div class="big" id="cpu">–</div><div class="bar"><i id="cpub" style="width:0"></i></div>
 <div class="k">RAM</div><div class="big" id="ram">–</div><div id="ramt" style="color:#8a93a6"></div><div class="bar"><i id="ramb" style="width:0"></i></div>
@@ -565,7 +688,7 @@ pub const PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><tit
 <div class="k">AGENTS (last 10 min)</div><div id="who"></div></div></div>
 <div id="off"><span id="offmsg">Monitor mode is off.</span><br><span style="font:16px system-ui;color:#8a93a6">You can close this window.</span></div>
 <script>
-var K=new URLSearchParams(location.search).get('k')||'',AFTER=0,SEEN={},VIA={},COL={},PAL=['#5fd0e0','#f2c94c','#9b8cff','#6fcf97','#ff9f6b','#f78fb3','#7cb7ff','#d4e157'];
+var K=new URLSearchParams(location.search).get('k')||'',AFTER=0,WL=null,LOCKS=false,SEEN={},VIA={},COL={},PAL=['#5fd0e0','#f2c94c','#9b8cff','#6fcf97','#ff9f6b','#f78fb3','#7cb7ff','#d4e157'];
 function col(a){if(!COL[a])COL[a]=PAL[Object.keys(COL).length%PAL.length];return COL[a];}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
 function hm(ts){var d=new Date(ts);return d.toTimeString().slice(0,8);}
@@ -579,16 +702,23 @@ function add(e){var log=document.getElementById('log');var em=document.getElemen
  else{h+='<span class="act">'+esc(e.text)+'</span></div>';}
  h+='</div>';log.insertAdjacentHTML('beforeend',h);while(log.children.length>400)log.removeChild(log.firstChild);if(near)log.scrollTop=log.scrollHeight;}
 function legend(){var now=Date.now(),h='',t='';Object.keys(SEEN).forEach(function(a){if(now-SEEN[a]<600000){h+='<span class="ag" style="background:'+col(a)+'">'+esc(a)+'</span>';t+='<div style="margin-bottom:6px"><span style="color:'+col(a)+'">●</span> '+esc(a)+'<div style="color:#5c6577;margin-left:16px">'+esc(VIA[a]||'')+' · '+hm(SEEN[a])+'</div></div>';}});document.getElementById('agents').innerHTML=h;document.getElementById('who').innerHTML=t||'<span style="color:#5c6577">none yet</span>';}
-function poll(){fetch('/monitor/events?k='+encodeURIComponent(K)+'&after='+AFTER).then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(d){
+function front(){return document.hasFocus()&&document.visibilityState==='visible'?1:0;}
+function wl(){if(!navigator.wakeLock||document.visibilityState!=='visible'||(WL&&!WL.released))return;navigator.wakeLock.request('screen').then(function(l){WL=l;}).catch(function(){});}
+function away(){if(!front())navigator.sendBeacon('/monitor/away?k='+encodeURIComponent(K));}
+function poll(){wl();fetch('/monitor/events?k='+encodeURIComponent(K)+'&after='+AFTER+'&front='+front()+'&wl='+(WL&&!WL.released?1:0)).then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(d){
  document.getElementById('dev').textContent=d.device||'';
  if(d.hub){var ago=d.hub_contact_ms?Math.max(0,Math.round((d.now_ms-d.hub_contact_ms)/1000)):-1;document.getElementById('hub').innerHTML='Hub <b style="color:#d7dce6">'+esc(d.hub)+'</b> · '+(ago<0?'<span class="stale">not reached yet</span>':ago<=30?'<span class="ok">connected</span> ('+ago+' s ago)':'<span class="stale">last reached '+ago+' s ago</span>');}(d.events||[]).forEach(function(e){add(e);AFTER=e.seq;});legend();
  var l=d.load||{};if(l.cpu!==undefined){document.getElementById('cpu').textContent=l.cpu+'%';document.getElementById('cpub').style.width=Math.min(100,l.cpu)+'%';
  var p=l.mem_total?Math.round(l.mem_used*100/l.mem_total):0;document.getElementById('ram').textContent=p+'%';document.getElementById('ramt').textContent=gb(l.mem_used)+' / '+gb(l.mem_total)+' GB';document.getElementById('ramb').style.width=p+'%';
  document.getElementById('rx').textContent=bps(l.rx_bps);document.getElementById('tx').textContent=bps(l.tx_bps);}
- if(!d.on){if(d.closed_by_person)document.getElementById('offmsg').textContent='Monitor closed.';document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},3000);return;}
+ LOCKS=!!d.locks;document.getElementById('lk').textContent=d.locks?'🔒 Closing or leaving this screen locks the device':'';
+ if(!d.on){if(d.closed_by_person)document.getElementById('offmsg').textContent=LOCKS?'Monitor closed. The device is locked.':'Monitor closed.';document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},3000);return;}
  setTimeout(poll,1000);}).catch(function(){setTimeout(poll,3000);});}
-function closeMon(){fetch('/monitor/close?k='+encodeURIComponent(K),{method:'POST'}).finally(function(){document.getElementById('offmsg').textContent='Monitor closed.';document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},1500);});}
+function closeMon(){document.getElementById('offmsg').textContent=LOCKS?'Locking the device…':'Monitor closed.';document.getElementById('off').style.display='flex';fetch('/monitor/close?k='+encodeURIComponent(K),{method:'POST'}).finally(function(){document.getElementById('offmsg').textContent=LOCKS?'Monitor closed. The device is locked.':'Monitor closed.';document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},1500);});}
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeMon();});
+window.addEventListener('blur',function(){setTimeout(away,50);});
+document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')wl();else away();});
+window.addEventListener('focus',wl);
 poll();
 </script></body></html>"##;
 
@@ -669,7 +799,71 @@ mod tests {
         let v = events_json("k1", 0).unwrap();
         assert_eq!(v["closed_by_person"], true);
         assert_eq!(v["events"].as_array().unwrap().last().unwrap()["actor"], "the person at this device");
+
+        // The screen saver: the window counts as in front only with the key; it is armed once
+        // it has been in front, and leaving it after that starts the clock.
+        reset(true);
+        assert!(!front("wrong", true, None));
+        assert!(front("k1", false, Some(true)));
+        assert!(with(|s| !s.armed && s.away.is_none() && s.wake_lock), "away before ever in front must not arm");
+        assert!(front("k1", true, None));
+        assert!(front("k1", false, None));
+        assert!(with(|s| s.armed && s.away.is_some()));
+        assert!(front("k1", true, Some(false)));
+        assert!(with(|s| s.armed && s.away.is_none() && !s.wake_lock));
+        assert_eq!(events_json("k1", 0).unwrap()["armed"], true);
+
+        // Switching away past the grace ends the mode (and, outside tests, locks the device).
+        let gen = with(|s| {
+            s.gen += 1;
+            s.gen
+        });
+        assert!(front("k1", false, None));
+        let w = std::thread::spawn(move || watchdog(gen));
+        w.join().unwrap();
+        assert!(!on());
+        let v = events_json("k1", 0).unwrap();
+        assert_eq!(v["closed_by_person"], true);
+        let last = v["events"].as_array().unwrap().last().unwrap().clone();
+        assert!(last["actor"].as_str().unwrap().contains("switched away"), "{last}");
+        assert!(with(|s| !s.armed));
         set_via(String::new());
+    }
+
+    #[test]
+    fn lock_reasons() {
+        let mut s = State { on: true, ..Default::default() };
+        // Not armed: nothing locks, however long the page is away or silent.
+        s.away = Some(Instant::now() - Duration::from_secs(60));
+        s.seen = Some(Instant::now() - Duration::from_secs(60));
+        assert_eq!(lock_reason(&mut s), None);
+        s.armed = true;
+        s.seen = Some(Instant::now());
+        s.away = Some(Instant::now());
+        assert_eq!(lock_reason(&mut s), None, "a blur within the grace does not lock");
+        s.away = Some(Instant::now() - AWAY_GRACE);
+        assert_eq!(lock_reason(&mut s), Some("someone switched away from the monitor"));
+        s.away = None;
+        s.seen = Some(Instant::now() - SILENT_GRACE);
+        assert_eq!(lock_reason(&mut s), Some("the monitor window stopped responding"));
+        s.seen = Some(Instant::now());
+        assert_eq!(lock_reason(&mut s), None);
+        #[cfg(unix)]
+        {
+            let mut c = std::process::Command::new("true").spawn().unwrap();
+            let _ = c.wait();
+            s.child = Some(c);
+            assert_eq!(lock_reason(&mut s), Some("the monitor window was closed"));
+        }
+        s.on = false;
+        assert_eq!(lock_reason(&mut s), None);
+    }
+
+    #[test]
+    fn the_page_reports_front_and_leaving_it() {
+        for needle in ["document.hasFocus()", "navigator.wakeLock.request('screen')", "/monitor/away", "&front=", "visibilitychange", "locks the device"] {
+            assert!(PAGE.contains(needle), "{needle}");
+        }
     }
 
     #[test]
