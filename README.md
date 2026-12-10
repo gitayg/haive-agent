@@ -1030,6 +1030,9 @@ prompts and dialogs show above the monitor and do not lock the device.
 Firefox) no longer counts as the monitor window closing: that locked the device as soon as someone
 clicked the window, and a second `monitor` call opened another window. The window counts as closed
 only when the page also stops polling.
+3.35.2: it-ai-mcp says when the hub serves a newer it-ai-mcp (hub 3.55.4's `/bin/versions.json`):
+the first tool result carries a one-time note with both versions and the download link, so an AI
+using an old copy knows it may lack newer tools. Silent with an older hub.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
