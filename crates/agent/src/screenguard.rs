@@ -226,6 +226,53 @@ pub fn lock() -> Result<&'static str, String> {
     }
 }
 
+/// Milliseconds since a person last pressed a key or moved/clicked the pointer, when the
+/// desktop says: Windows GetLastInputInfo, macOS HIDIdleTime, GNOME's Mutter idle monitor
+/// (works on Wayland), else xprintidle on X11. None when nothing answers.
+pub fn idle_ms() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        win::idle_ms()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("ioreg").args(["-c", "IOHIDSystem", "-d", "4"]).stderr(Stdio::null()).output().ok()?;
+        parse_hid_idle(&String::from_utf8_lossy(&out.stdout))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let out = |argv: &[&str]| -> Option<String> {
+            let mut cmd = Command::new(argv[0]);
+            cmd.args(&argv[1..]).stdin(Stdio::null()).stderr(Stdio::null());
+            bus_env(&mut cmd);
+            let o = cmd.output().ok()?;
+            o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        if let Some(s) = out(&["gdbus", "call", "--session", "--dest", "org.gnome.Mutter.IdleMonitor", "--object-path", "/org/gnome/Mutter/IdleMonitor/Core", "--method", "org.gnome.Mutter.IdleMonitor.GetIdletime"]) {
+            if let Some(ms) = parse_gdbus_u64(&s) {
+                return Some(ms);
+            }
+        }
+        if std::env::var_os("DISPLAY").is_some() {
+            return out(&["xprintidle"]).and_then(|s| s.trim().parse().ok());
+        }
+        None
+    }
+}
+
+/// gdbus's answer `(uint64 1234,)` → 1234.
+#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+pub fn parse_gdbus_u64(s: &str) -> Option<u64> {
+    s.trim().trim_start_matches('(').trim_end_matches(')').trim_end_matches(',').trim().strip_prefix("uint64")?.trim().parse().ok()
+}
+
+/// ioreg's `"HIDIdleTime" = 1234567890` (nanoseconds) → milliseconds.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn parse_hid_idle(s: &str) -> Option<u64> {
+    let line = s.lines().find(|l| l.contains("\"HIDIdleTime\""))?;
+    line.split('=').nth(1)?.trim().parse::<u64>().ok().map(|ns| ns / 1_000_000)
+}
+
 /// Whether this device has a way to lock its screen, before trying one (for the hub's answer).
 pub fn can_lock() -> bool {
     #[cfg(any(windows, target_os = "macos"))]
@@ -307,6 +354,27 @@ mod win {
     #[link(name = "user32")]
     extern "system" {
         fn LockWorkStation() -> i32;
+        fn GetLastInputInfo(plii: *mut LastInputInfo) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTickCount() -> u32;
+    }
+    #[repr(C)]
+    struct LastInputInfo {
+        cb_size: u32,
+        dw_time: u32,
+    }
+
+    /// Milliseconds since the last keyboard or mouse input in this session.
+    pub fn idle_ms() -> Option<u64> {
+        let mut li = LastInputInfo { cb_size: std::mem::size_of::<LastInputInfo>() as u32, dw_time: 0 };
+        unsafe {
+            if GetLastInputInfo(&mut li) == 0 {
+                return None;
+            }
+            Some(GetTickCount().wrapping_sub(li.dw_time) as u64)
+        }
     }
 
     /// On: the display stays on and the screen saver (and the lock that follows it) does not

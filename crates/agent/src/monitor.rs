@@ -113,6 +113,12 @@ struct State {
     prompt: Option<String>,
     /// Bumped each time the mode goes on, so an old watchdog stops.
     gen: u64,
+    /// The page's address (with its key), to open the window again.
+    url: String,
+    /// When the window was reopened after closing with nobody at the device (3.35.3).
+    reopens: Vec<Instant>,
+    /// This away spell was put down to a system window (said once per spell).
+    away_excused: bool,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -129,6 +135,205 @@ pub fn on() -> bool {
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
+
+/// `ms` since the epoch as `YYYY-MM-DD HH:MM:SS` UTC.
+pub fn utc(ms: u64) -> String {
+    let secs = ms / 1000;
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    // Howard Hinnant's civil_from_days.
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// One line in agent.log, with the time (3.35.3: the log had none, so a monitor that went
+/// off could only be traced through the system journal).
+fn log(msg: &str) {
+    eprintln!("[{} UTC] monitor: {msg}", utc(now_ms()));
+}
+
+/// While monitor mode is on, ~/.it-ai/monitor.on says so, with the kiosk browser's pid, so a
+/// restarted agent (a reboot, an update) turns it back on. Gone after any turn off.
+fn flag_path() -> std::path::PathBuf {
+    std::path::Path::new(&crate::persistence::home()).join(".it-ai").join("monitor.on")
+}
+
+fn write_flag(pid: Option<u32>) {
+    if cfg!(test) {
+        return;
+    }
+    let v = serde_json::json!({"pid": pid.unwrap_or(0), "since_ms": now_ms()});
+    let _ = std::fs::write(flag_path(), v.to_string());
+}
+
+fn clear_flag() {
+    if !cfg!(test) {
+        let _ = std::fs::remove_file(flag_path());
+    }
+}
+
+/// The browser pid in a flag file's text, when there is one.
+pub fn flag_pid(text: &str) -> Option<u32> {
+    serde_json::from_str::<serde_json::Value>(text).ok()?.get("pid")?.as_u64().filter(|p| *p > 0).map(|p| p as u32)
+}
+
+/// At agent start: monitor mode was on when the agent last ran, so turn it on again once the
+/// loopback server is up and a desktop takes the window (tries for ~10 minutes: at boot the
+/// agent can start before the desktop does).
+pub fn restore_later() {
+    let Ok(text) = std::fs::read_to_string(flag_path()) else { return };
+    std::thread::spawn(move || {
+        // The window the last agent opened polls a key that no longer exists: close it, or the
+        // new kiosk cannot take the same browser profile.
+        #[cfg(unix)]
+        if let Some(pid) = flag_pid(&text) {
+            let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            if cmd.contains("/monitor/view") || cfg!(target_os = "macos") {
+                unsafe {
+                    libc::kill(pid as i32, libc::SIGTERM);
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = &text;
+        // The loopback server comes up within moments of start.
+        for _ in 0..60 {
+            if crate::http::loopback_port() != 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        for attempt in 0..40 {
+            if crate::http::loopback_port() != 0 {
+                match set(true, "this device (monitor mode was on before the agent restarted)") {
+                    Ok(m) => {
+                        log(&format!("restored after an agent restart: {m}"));
+                        return;
+                    }
+                    Err(e) if attempt % 8 == 0 => log(&format!("could not restore yet: {e}")),
+                    Err(_) => {}
+                }
+            }
+            std::thread::sleep(Duration::from_secs(15));
+        }
+        log("gave up restoring monitor mode after an agent restart (no desktop took the window)");
+    });
+}
+
+/// Whether a person's own input explains the window going: input (key, pointer) at most a
+/// few seconds before it went, or since. Unknown idle time counts as a person (the safe side:
+/// the device locks, as before 3.35.3).
+pub fn person_did_it(idle_ms: Option<u64>, since: Duration) -> bool {
+    idle_ms.is_none_or(|i| i <= since.as_millis() as u64 + 3000)
+}
+
+/// What the watchdog does when the window went (`why`, `since` ago) and the last input was
+/// `idle_ms` ago.
+#[derive(Debug, PartialEq)]
+pub enum Act {
+    /// A system window took the focus with nobody there: the monitor stays on.
+    Wait,
+    /// The window closed or hung with nobody there: open it again.
+    Reopen,
+    /// A person did it (or it cannot be told): off, and the device locks.
+    End,
+}
+
+pub fn act(why: &str, idle_ms: Option<u64>, since: Duration) -> Act {
+    if person_did_it(idle_ms, since) {
+        Act::End
+    } else if why == AWAY {
+        Act::Wait
+    } else {
+        Act::Reopen
+    }
+}
+
+/// Whether one more reopen fits in the window of `REOPEN_SPAN` (records it when it does).
+fn may_reopen(reopens: &mut Vec<Instant>) -> bool {
+    reopens.retain(|t| t.elapsed() < REOPEN_SPAN);
+    if reopens.len() >= REOPEN_MAX {
+        return false;
+    }
+    reopens.push(Instant::now());
+    true
+}
+
+/// What can take a watched screen away with nobody there (3.35.3), for the hub's device
+/// report: `monitor_on`, `reboot_pending` (Linux /run/reboot-required; Windows Update's or
+/// servicing's RebootRequired/RebootPending) and `update_popups` (desktop programs that
+/// put update notices on screen: Ubuntu's update-notifier, GNOME Software). Checked at most
+/// every 5 minutes; a field this system cannot tell is left out.
+pub fn upkeep_json() -> serde_json::Value {
+    static CACHE: Mutex<Option<(Instant, serde_json::Value)>> = Mutex::new(None);
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let fresh = g.as_ref().filter(|(t, _)| t.elapsed() < Duration::from_secs(300)).map(|(_, v)| v.clone());
+    let mut v = fresh.unwrap_or_else(|| {
+        let v = upkeep_now();
+        *g = Some((Instant::now(), v.clone()));
+        v
+    });
+    v["monitor_on"] = serde_json::Value::Bool(on());
+    v
+}
+
+fn upkeep_now() -> serde_json::Value {
+    #[allow(unused_mut)]
+    let mut v = serde_json::json!({});
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let p = std::path::Path::new;
+        v["reboot_pending"] = (p("/run/reboot-required").exists() || p("/var/run/reboot-required").exists()).into();
+        let home = crate::persistence::home();
+        let mut pops = Vec::new();
+        for (file, name, exe) in [("update-notifier.desktop", "update-notifier", "/usr/bin/update-notifier"), ("org.gnome.Software.desktop", "GNOME Software", "/usr/bin/gnome-software")] {
+            let sys = std::fs::read_to_string(format!("/etc/xdg/autostart/{file}")).ok();
+            let user = std::fs::read_to_string(format!("{home}/.config/autostart/{file}")).ok();
+            if autostarts(sys.as_deref(), user.as_deref()) && p(exe).exists() {
+                pops.push(name);
+            }
+        }
+        v["update_popups"] = pops.into();
+    }
+    #[cfg(windows)]
+    {
+        let key = |k: &str| {
+            std::process::Command::new("reg")
+                .args(["query", k])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        v["reboot_pending"] = (key(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
+            || key(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending"))
+        .into();
+    }
+    v
+}
+
+/// Whether a desktop autostart entry runs: the system's file exists and is not hidden, and
+/// the user's copy (which overrides it) does not hide it.
+pub fn autostarts(system: Option<&str>, user: Option<&str>) -> bool {
+    let hidden = |t: &str| t.lines().any(|l| matches!(l.replace(' ', "").to_ascii_lowercase().as_str(), "hidden=true" | "x-gnome-autostart-enabled=false"));
+    match (system, user) {
+        (_, Some(u)) => !hidden(u),
+        (Some(s), None) => !hidden(s),
+        (None, None) => false,
+    }
+}
+
+/// How many times the window may be reopened in `REOPEN_SPAN` before it counts as a person.
+const REOPEN_MAX: usize = 5;
+const REOPEN_SPAN: Duration = Duration::from_secs(600);
 
 /// The end of `s`, at most `OUT_MAX` bytes, cut on a char boundary.
 fn tail(s: &str) -> String {
@@ -393,6 +598,7 @@ pub fn front(key: &str, front: bool, wake_lock: Option<bool>) -> bool {
         if front {
             s.armed = true;
             s.away = None;
+            s.away_excused = false;
         } else if s.armed && s.away.is_none() {
             s.away = Some(Instant::now());
         }
@@ -404,6 +610,7 @@ pub fn front(key: &str, front: bool, wake_lock: Option<bool>) -> bool {
 }
 
 const WINDOW_CLOSED: &str = "the monitor window was closed";
+const AWAY: &str = "someone switched away from the monitor";
 /// With the browser process gone, how long without a poll from the page counts as closed.
 const CLOSED_GRACE: Duration = Duration::from_millis(2500);
 /// A page that polled this recently is up, whatever became of the process that opened it.
@@ -421,7 +628,7 @@ fn lock_reason(s: &mut State) -> Option<&'static str> {
         return Some(WINDOW_CLOSED);
     }
     if s.away.is_some_and(|t| t.elapsed() >= AWAY_GRACE) {
-        return Some("someone switched away from the monitor");
+        return Some(AWAY);
     }
     if s.seen.is_some_and(|t| t.elapsed() >= SILENT_GRACE) {
         return Some("the monitor window stopped responding");
@@ -462,6 +669,45 @@ fn watchdog(gen: u64) {
             }
         }
         if let Some(why) = reason {
+            // What went, and when: the page's last poll for a closed or hung window, the
+            // moment it left the front for a switch.
+            let (since, code) = with(|s| {
+                let at = if why == AWAY { s.away } else { s.seen };
+                let code = s.child.as_mut().and_then(|c| c.try_wait().ok().flatten()).map(|st| st.code().map_or("a signal".to_string(), |c| format!("code {c}")));
+                (at.map(|t| t.elapsed()).unwrap_or_default(), code)
+            });
+            let idle = crate::screenguard::idle_ms();
+            let what = match &code {
+                Some(c) => format!("{why}; the browser exited with {c}"),
+                None => why.to_string(),
+            };
+            let a = act(why, idle, since);
+            if a != Act::End {
+                if a == Act::Wait {
+                    // A system window (an update notice, a portal dialog) took the focus and
+                    // nobody touched the device: wait for the monitor to come back to the front.
+                    // Input from here on counts as a person.
+                    let first = with(|s| {
+                        s.away = Some(Instant::now());
+                        !std::mem::replace(&mut s.away_excused, true)
+                    });
+                    if first {
+                        let t = "another window took the focus with nobody at the device; the monitor stays on";
+                        log(&format!("{t} (idle {} s)", idle.unwrap_or(0) / 1000));
+                        record("this device", "other", t, "", None, Duration::ZERO);
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+                if let Some(how) = reopen(gen) {
+                    let t = format!("the monitor window closed with nobody at the device ({what}); reopened it ({how})");
+                    log(&t);
+                    record("this device", "other", &t, "", None, Duration::ZERO);
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+            }
+            log(&format!("ending monitor mode: {what} (last input {})", idle.map_or("unknown".to_string(), |i| format!("{} s ago", i / 1000))));
             with(|s| s.closed_by_person = true);
             hold.set(false);
             let _ = set(false, &format!("the person at this device ({why})"));
@@ -476,13 +722,41 @@ fn watchdog(gen: u64) {
     }
 }
 
+/// Open the window again on the same page (same key), when it has not been reopened
+/// `REOPEN_MAX` times in `REOPEN_SPAN`. Some(how) once it is open again.
+fn reopen(gen: u64) -> Option<&'static str> {
+    let (url, old) = with(|s| {
+        if !s.on || s.gen != gen || s.url.is_empty() || !may_reopen(&mut s.reopens) {
+            return (None, None);
+        }
+        (Some(s.url.clone()), s.child.take())
+    });
+    let url = url?;
+    if let Some(mut c) = old {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    let (child, how) = if cfg!(test) { (None, "test") } else { open_window(&url).ok()? };
+    let pid = child.as_ref().map(|c| c.id());
+    with(|s| {
+        s.child = child;
+        // Armed again only once the new window has been in front.
+        s.armed = false;
+        s.away = None;
+        s.away_excused = false;
+        s.seen = None;
+    });
+    write_flag(pid);
+    Some(how)
+}
+
 /// Lock the device and say so on the record.
 fn lock_now(actor: &str) {
     let (text, code) = match crate::screenguard::lock() {
         Ok(how) => (format!("locked the device ({how})"), None),
         Err(e) => (format!("could not lock the device: {e}"), Some(-1)),
     };
-    eprintln!("monitor: {text}");
+    log(&text);
     with(|s| {
         s.seq += 1;
         let e = Event { seq: s.seq, ts_ms: now_ms(), actor: actor.into(), via: String::new(), kind: "agent", text, out: String::new(), code, decoded: "" };
@@ -535,6 +809,8 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
             s.on = false;
             (s.child.take(), lock)
         });
+        clear_flag();
+        log(&format!("off: {actor}"));
         if let Some(mut c) = child {
             let _ = c.kill();
             let _ = c.wait();
@@ -573,6 +849,9 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
         s.armed = false;
         s.away = None;
         s.wake_lock = false;
+        s.url = url.clone();
+        s.reopens.clear();
+        s.away_excused = false;
         s.gen += 1;
         (!was, s.gen)
     });
@@ -583,6 +862,8 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
     record(actor, "agent", "turned monitor mode on", "", None, Duration::ZERO);
     match open_window(&url) {
         Ok((child, how)) => {
+            write_flag(child.as_ref().map(|c| c.id()));
+            log(&format!("on ({how}): {actor}"));
             with(|s| s.child = child);
             let lock = if crate::screenguard::can_lock() {
                 "while its window is in front the screen stays on and does not lock; leaving it (Esc, Close, switching away) locks the device"
@@ -1091,6 +1372,58 @@ mod tests {
         record_run("a", "run", r#"{"cmd":"ls"}"#, br#"{"ok":true,"code":0}"#);
         assert_eq!(events_json("k1", 0).unwrap()["events"].as_array().unwrap().last().unwrap()["decoded"], "");
         set_via(String::new());
+    }
+
+    #[test]
+    fn only_a_person_ends_the_monitor() {
+        let s = Duration::from_secs;
+        // Input after the window went, or within 3 s before: a person.
+        assert_eq!(act(AWAY, Some(500), s(2)), Act::End);
+        assert_eq!(act(WINDOW_CLOSED, Some(4_000), s(2)), Act::End);
+        // Nobody touched the device for a minute: an update notice took the focus, or the
+        // browser was closed by the system (barak, 9 Dec).
+        assert_eq!(act(AWAY, Some(60_000), s(2)), Act::Wait);
+        assert_eq!(act(WINDOW_CLOSED, Some(60_000), s(3)), Act::Reopen);
+        assert_eq!(act("the monitor window stopped responding", Some(60_000), s(8)), Act::Reopen);
+        // No idle time from this desktop: the old, safe behaviour.
+        assert_eq!(act(AWAY, None, s(2)), Act::End);
+        assert_eq!(act(WINDOW_CLOSED, None, s(2)), Act::End);
+    }
+
+    #[test]
+    fn an_update_notifier_the_user_hid_does_not_count() {
+        let sys = "[Desktop Entry]\nName=Update Notifier\nExec=update-notifier\n";
+        assert!(autostarts(Some(sys), None));
+        assert!(!autostarts(Some(sys), Some("[Desktop Entry]\nHidden=true\n")), "barak's fix: hidden in ~/.config/autostart");
+        assert!(!autostarts(Some(sys), Some("[Desktop Entry]\nX-GNOME-Autostart-enabled=false\n")));
+        assert!(!autostarts(Some("[Desktop Entry]\nHidden=true\n"), None));
+        assert!(!autostarts(None, None));
+        let v = upkeep_json();
+        assert!(v["monitor_on"].is_boolean());
+    }
+
+    #[test]
+    fn the_window_is_reopened_at_most_five_times_in_ten_minutes() {
+        let mut r = Vec::new();
+        for _ in 0..REOPEN_MAX {
+            assert!(may_reopen(&mut r));
+        }
+        assert!(!may_reopen(&mut r), "a sixth close in ten minutes counts as a person");
+        r[0] -= REOPEN_SPAN;
+        assert!(may_reopen(&mut r), "an old reopen no longer counts");
+    }
+
+    #[test]
+    fn log_lines_carry_the_time_and_the_flag_its_browser() {
+        assert_eq!(utc(0), "1970-01-01 00:00:00");
+        assert_eq!(utc(1_796_869_612_000), "2026-12-10 02:26:52");
+        assert_eq!(utc(951_782_400_000), "2000-02-29 00:00:00");
+        assert_eq!(flag_pid(r#"{"pid":10614,"since_ms":1}"#), Some(10614));
+        assert_eq!(flag_pid(r#"{"pid":0}"#), None);
+        assert_eq!(flag_pid("garbage"), None);
+        assert_eq!(crate::screenguard::parse_gdbus_u64("(uint64 61234,)\n"), Some(61234));
+        assert_eq!(crate::screenguard::parse_gdbus_u64("()"), None);
+        assert_eq!(crate::screenguard::parse_hid_idle("    | |   \"HIDIdleTime\" = 5000000000\n"), Some(5000));
     }
 
     #[test]

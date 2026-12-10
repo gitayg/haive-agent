@@ -1033,6 +1033,14 @@ only when the page also stops polling.
 3.35.2: it-ai-mcp says when the hub serves a newer it-ai-mcp (hub 3.55.4's `/bin/versions.json`):
 the first tool result carries a one-time note with both versions and the download link, so an AI
 using an old copy knows it may lack newer tools. Silent with an older hub.
+3.35.3: monitor mode ends only when a person ends it. When its window closes, hangs or loses the
+front and nobody has touched the keyboard or pointer (idle time from Windows, macOS, GNOME's idle
+monitor on Wayland, or xprintidle), the window opens again (at most 5 times in 10 minutes) or the
+mode waits for it to come back, instead of turning off and locking: an update notice or a portal
+dialog on Ubuntu closed it that way. Unknown idle time keeps the old behaviour. Monitor mode now
+survives an agent restart or reboot (~/.it-ai/monitor.on), agent.log gives each monitor line a UTC
+time and the reason it ended, and the device report says when monitor mode is on, a reboot is
+pending, or update pop-ups (update-notifier, GNOME Software) are enabled.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).

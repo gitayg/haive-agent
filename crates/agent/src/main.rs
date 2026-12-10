@@ -389,6 +389,12 @@ pub(crate) fn live_metrics() -> serde_json::Value {
     let free = freemem::free_bytes(sys.total_memory(), sys.available_memory(), freemem::memorystatus_level());
     let free_gb = (free as f64 / 1_073_741_824.0 * 10.0).round() / 10.0;
     let mut m = serde_json::json!({ "cpu_pct": cpu_pct, "free_gb": free_gb });
+    // Monitor mode, and what can take a watched screen away (a pending reboot, update pop-ups).
+    if let (Some(obj), Some(u)) = (m.as_object_mut(), monitor::upkeep_json().as_object()) {
+        for (k, v) in u {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
     // Merge in who's-at-the-machine (logged_in / session_user / idle_secs / active).
     if let (Some(obj), Some(p)) = (m.as_object_mut(), presence::snapshot().as_object()) {
         for (k, v) in p {
@@ -699,6 +705,8 @@ fn main() {
     if let Some(h) = args.relay.as_deref().or(mac_id.as_deref()) {
         monitor::set_hub(h);
     }
+    // Monitor mode was on when this agent last ran (a reboot, an update): turn it on again.
+    monitor::restore_later();
     if let Some(relay_addr) = args.relay.clone() {
         let rid = relay_id();
         let (nm, mut si) = (name.clone(), sysinfo.clone());
