@@ -1041,6 +1041,10 @@ dialog on Ubuntu closed it that way. Unknown idle time keeps the old behaviour. 
 survives an agent restart or reboot (~/.it-ai/monitor.on), agent.log gives each monitor line a UTC
 time and the reason it ended, and the device report says when monitor mode is on, a reboot is
 pending, or update pop-ups (update-notifier, GNOME Software) are enabled.
+3.35.4: the monitor page shows "Update agent to X" when the hub (3.55.4+, /bin/versions.json,
+checked every 10 minutes over https) serves a newer agent. The person at the device clicks it, the
+agent installs the hub's signed build as the hub's own update would and restarts, and monitor mode
+comes back on the new version. The update is written to the monitor and to agent.log.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).

@@ -121,6 +121,78 @@ struct State {
     away_excused: bool,
 }
 
+/// The agent version the hub serves, when it is newer than this one (checked while the mode
+/// is on, from the hub's /bin/versions.json), and whether an update is under way.
+static UPDATE: Mutex<(Option<String>, bool)> = Mutex::new((None, false));
+
+/// While monitor mode is on: ask the hub every 10 minutes which agent version it serves.
+fn update_check(gen: u64) {
+    loop {
+        if !with(|s| s.on && s.gen == gen) {
+            return;
+        }
+        let hub = HUB.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if hub.starts_with("https://") {
+            let served = crate::http::download_bytes(&format!("{}/bin/versions.json", hub.trim_end_matches('/')))
+                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                .and_then(|v| v.get("agent").and_then(|x| x.as_str()).map(String::from));
+            if let Some(v) = served {
+                let newer = is_newer(&v, env!("CARGO_PKG_VERSION")).then_some(v);
+                UPDATE.lock().unwrap_or_else(|e| e.into_inner()).0 = newer;
+            }
+        }
+        for _ in 0..600 {
+            if !with(|s| s.on && s.gen == gen) {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+}
+
+/// Whether `served` is a later dotted version than `running` (anything after `-` or `+`
+/// ignored; unparseable is never newer).
+pub fn is_newer(served: &str, running: &str) -> bool {
+    let parts = |v: &str| -> Option<Vec<u64>> { v.trim().trim_start_matches('v').split(['-', '+']).next()?.split('.').map(|p| p.parse().ok()).collect() };
+    matches!((parts(served), parts(running)), (Some(a), Some(b)) if a > b)
+}
+
+/// The Update button on the monitor page: the person at the device installs the build the hub
+/// serves (signature-checked, as the hub's own update). The agent restarts and, as monitor mode
+/// survives a restart, the monitor comes back on the new version.
+pub fn update_by_person(key: &str) -> Result<String, (u16, String)> {
+    if !with(|s| s.on && !s.key.is_empty() && ct_eq(key, &s.key)) {
+        return Err((403, "not this monitor".into()));
+    }
+    let to = {
+        let mut u = UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+        if u.1 {
+            return Err((409, "an update is already under way".into()));
+        }
+        let Some(v) = u.0.clone() else { return Err((409, "no newer agent is offered by the hub".into())) };
+        u.1 = true;
+        v
+    };
+    let hub = HUB.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let url = format!("{}/bin/{}", hub.trim_end_matches('/'), crate::asset::agent_asset());
+    let t = format!("started an update to {to} from the monitor");
+    log(&format!("the person at this device {t}"));
+    record("the person at this device", "agent", &t, "", None, Duration::ZERO);
+    std::thread::spawn(move || {
+        // Give the page a poll to show the line before the download starts.
+        std::thread::sleep(Duration::from_millis(1500));
+        let r = crate::http::update_from(&url);
+        // Here only when it did not restart: say why on the page.
+        let code = r.status_code().0;
+        let mut body = String::new();
+        let _ = std::io::Read::read_to_string(&mut r.into_reader(), &mut body);
+        log(&format!("update from the monitor ended with {code}: {body}"));
+        record("this device", "agent", &format!("the update did not install: {body}"), "", Some(code as i64), Duration::ZERO);
+        UPDATE.lock().unwrap_or_else(|e| e.into_inner()).1 = false;
+    });
+    Ok(format!("updating to {to}; the agent restarts and the monitor comes back"))
+}
+
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
@@ -781,7 +853,7 @@ pub fn events_json(key: &str, after: u64) -> Option<serde_json::Value> {
         let contact = HUB_CONTACT_MS.load(std::sync::atomic::Ordering::Relaxed);
         Some(serde_json::json!({
             "on": s.on, "closed_by_person": s.closed_by_person, "events": ev, "load": s.load, "device": crate::hostname(),
-            "hub": hub, "hub_contact_ms": contact, "now_ms": now_ms(), "armed": s.armed, "wake_lock": s.wake_lock, "prompt": s.prompt,
+            "hub": hub, "hub_contact_ms": contact, "update": UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone().0, "updating": UPDATE.lock().unwrap_or_else(|e| e.into_inner()).1, "version": env!("CARGO_PKG_VERSION"), "now_ms": now_ms(), "armed": s.armed, "wake_lock": s.wake_lock, "prompt": s.prompt,
             "locks": s.armed && LOCK_ON_EXIT.load(std::sync::atomic::Ordering::Relaxed) && crate::screenguard::can_lock(),
         }))
     })
@@ -859,6 +931,7 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
         std::thread::spawn(sample_load);
     }
     std::thread::spawn(move || watchdog(gen));
+    std::thread::spawn(move || update_check(gen));
     record(actor, "agent", "turned monitor mode on", "", None, Duration::ZERO);
     match open_window(&url) {
         Ok((child, how)) => {
@@ -1191,8 +1264,9 @@ pub const PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><tit
 .st{font:11px system-ui;padding:0 7px;border-radius:8px;font-weight:500;white-space:nowrap}.st.up{background:#163a26;color:#6fcf97}.st.dn{background:#2a1c1c;color:#ff7b72}
 .temps{display:grid;grid-template-columns:1fr;gap:2px}.tp{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:#8a93a6}.tp b{color:#d7dce6;font-weight:500}.tp b.warm{color:#f2c94c}.tp b.hot{color:#ff7b72}
 .nic .bar{margin-top:5px}.nic .d{color:#8a93a6;font-size:12px;word-break:break-all;margin-top:2px}.nic .r{display:flex;gap:14px;margin-top:3px;color:#d7dce6;font-size:12px}#lk{font:12px system-ui,sans-serif;color:#f2c94c}
+#upd button{background:#2f6fed;color:#fff;border:0;border-radius:6px;padding:6px 12px;font:600 13px system-ui,sans-serif;cursor:pointer}#upd button:disabled{opacity:.6;cursor:default}.updmsg{color:#f5b942;font:13px system-ui,sans-serif}
 </style></head><body>
-<div id="top"><b>IT-AI monitor</b><span id="dev"></span><span id="hub"></span><span id="lk"></span><div id="agents"></div><button id="close" onclick="closeMon()" title="Close the monitor and lock the device (Esc)">Close ✕</button></div>
+<div id="top"><b>IT-AI monitor</b><span id="dev"></span><span id="hub"></span><span id="lk"></span><span id="upd"></span><div id="agents"></div><button id="close" onclick="closeMon()" title="Close the monitor and lock the device (Esc)">Close ✕</button></div>
 <div id="main"><div id="log"><div id="empty">Waiting for the first action…</div></div>
 <div id="side"><div class="k">CPU</div><div class="big" id="cpu">–</div><div class="bar"><i id="cpub" style="width:0"></i></div><div class="cores" id="cores"></div>
 <div class="k">RAM</div><div class="big" id="ram">–</div><div id="ramt" style="color:#8a93a6"></div><div class="bar"><i id="ramb" style="width:0"></i></div>
@@ -1234,6 +1308,7 @@ function front(){return document.hasFocus()&&document.visibilityState==='visible
 function wl(){if(!navigator.wakeLock||document.visibilityState!=='visible'||(WL&&!WL.released))return;navigator.wakeLock.request('screen').then(function(l){WL=l;}).catch(function(){});}
 function away(){if(!front())navigator.sendBeacon('/monitor/away?k='+encodeURIComponent(K));}
 function poll(){wl();fetch('/monitor/events?k='+encodeURIComponent(K)+'&after='+AFTER+'&front='+front()+'&wl='+(WL&&!WL.released?1:0)).then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(d){
+ var up=document.getElementById('upd');if(d.updating){up.innerHTML='<span class="updmsg">Updating the agent… the monitor comes back in a moment</span>';}else if(d.update){if(!up.dataset.v||up.dataset.v!==d.update){up.dataset.v=d.update;up.innerHTML='<button id="updbtn" onclick="updateAgent()" title="Install IT-AI agent '+esc(d.update)+' from the hub (signed), then restart: the monitor comes back on its own">⬆ Update agent to '+esc(d.update)+'</button>';}}else{up.innerHTML='';up.dataset.v='';}
  document.getElementById('dev').textContent=d.device||'';
  if(d.hub){var ago=d.hub_contact_ms?Math.max(0,Math.round((d.now_ms-d.hub_contact_ms)/1000)):-1;document.getElementById('hub').innerHTML='Hub <b style="color:#d7dce6">'+esc(d.hub)+'</b> · '+(ago<0?'<span class="stale">not reached yet</span>':ago<=30?'<span class="ok">connected</span> ('+ago+' s ago)':'<span class="stale">last reached '+ago+' s ago</span>');}(d.events||[]).forEach(function(e){add(e);AFTER=e.seq;});legend();
  var l=d.load||{};if(l.cpu!==undefined){document.getElementById('cpu').textContent=l.cpu+'%';document.getElementById('cpub').style.width=Math.min(100,l.cpu)+'%';
@@ -1242,6 +1317,7 @@ function poll(){wl();fetch('/monitor/events?k='+encodeURIComponent(K)+'&after='+
  LOCKS=!!d.locks;document.getElementById('lk').textContent=d.prompt?('⚠ Waiting for you to answer: '+d.prompt):d.locks?'🔒 Closing or leaving this screen locks the device':'';
  if(!d.on){if(d.closed_by_person)document.getElementById('offmsg').textContent=LOCKS?'Monitor closed. The device is locked.':'Monitor closed.';document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},3000);return;}
  setTimeout(poll,1000);}).catch(function(){setTimeout(poll,3000);});}
+function updateAgent(){var b=document.getElementById('updbtn');if(b){b.disabled=true;b.textContent='Updating…';}fetch('/monitor/update?k='+encodeURIComponent(K),{method:'POST'}).then(function(r){return r.json();}).then(function(j){if(!j.ok&&b){b.disabled=false;b.textContent='Update failed: '+(j.error||'');}}).catch(function(){});}
 function closeMon(){document.getElementById('offmsg').textContent=LOCKS?'Locking the device…':'Monitor closed.';document.getElementById('off').style.display='flex';fetch('/monitor/close?k='+encodeURIComponent(K),{method:'POST'}).finally(function(){document.getElementById('offmsg').textContent=LOCKS?'Monitor closed. The device is locked.':'Monitor closed.';document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},1500);});}
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeMon();});
 window.addEventListener('blur',function(){setTimeout(away,50);});
@@ -1400,6 +1476,16 @@ mod tests {
         assert!(!autostarts(None, None));
         let v = upkeep_json();
         assert!(v["monitor_on"].is_boolean());
+    }
+
+    #[test]
+    fn the_update_button_offers_only_a_newer_agent() {
+        assert!(is_newer("3.35.4", "3.35.3"));
+        assert!(is_newer("3.36.0", "3.35.10"));
+        assert!(!is_newer("3.35.3", "3.35.3"));
+        assert!(!is_newer("3.35.2", "3.35.3"), "a hub serving an older build offers no update");
+        assert!(!is_newer("", "3.35.3"));
+        assert!(update_by_person("wrong key").is_err());
     }
 
     #[test]

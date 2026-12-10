@@ -690,6 +690,10 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
                 json_resp(&serde_json::json!({"ok": false}), 403)
             }
         }
+        (Method::Post, "/monitor/update") if is_local => match crate::monitor::update_by_person(&query_val(&url, "k").unwrap_or_default()) {
+            Ok(m) => json_resp(&serde_json::json!({"ok": true, "message": m}), 200),
+            Err((st, e)) => json_resp(&serde_json::json!({"ok": false, "error": e}), st),
+        },
         (Method::Post, "/monitor/away") if is_local => {
             let ok = crate::monitor::front(&query_val(&url, "k").unwrap_or_default(), false, None);
             json_resp(&serde_json::json!({"ok": ok}), if ok { 200 } else { 403 })
@@ -810,6 +814,13 @@ fn update_ep(req: &mut Request) -> Resp {
         Some(u) => u,
         None => return Response::from_string("no url").with_status_code(400),
     };
+    update_from(&url)
+}
+
+/// Install the agent build at `url` (signature-checked) and restart: the hub's `/update`, and
+/// the monitor page's Update button (3.35.4).
+pub fn update_from(url: &str) -> Resp {
+    let url = url.to_string();
     // Only accept HTTPS update sources (no plaintext http:// MITM surface).
     if !url.starts_with("https://") {
         return Response::from_string("update url must be https").with_status_code(400);
