@@ -18,6 +18,7 @@ mod fetch;
 mod fsread;
 mod jobs;
 mod moorai;
+mod newer;
 mod policy;
 mod session;
 #[cfg(test)]
@@ -340,12 +341,14 @@ fn fmt_output(v: &Value) -> String {
 impl Srv {
     fn new() -> Self {
         let hub = std::env::var("HAIVE_HUB").unwrap_or_else(|_| "http://localhost:8770".to_string());
+        let public_hub = hub.clone();
         // HC1, docs/PQ-CHANNEL.md section 3: every hub call below goes through the post-quantum
         // channel when the hub has it (HIVE_PQ=off|prefer|require).
         let hub = it_ai_direct::hc1::hub_url(&hub, "mcp", std::env::var("HAIVE_CAFILE").ok().as_deref()).unwrap_or_else(|e| {
             eprintln!("it-ai-mcp: {e}");
             std::process::exit(1)
         });
+        newer::spawn_check(hub.clone(), public_hub, build_client(Default::default()));
         Self::with(
             hub,
             std::env::var("HIVE_MCP_TOKEN").unwrap_or_default(),
@@ -828,7 +831,12 @@ impl ServerHandler for Srv {
             } else if tok.session && srv.seen.through() {
                 self.session.proven(&tok.token).await;
             }
-            return r;
+            return r.map(|mut res| {
+                if let Some(n) = newer::take() {
+                    res.content.push(ContentBlock::text(n));
+                }
+                res
+            });
         }
     }
 
