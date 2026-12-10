@@ -156,6 +156,28 @@ pub(crate) fn ai_url(hub: &str, endpoint: &str, relay_id: &str, token: &str) -> 
     format!("{hub}/relay/{endpoint}?{}", crate::relaycred::auth_query(relay_id, token))
 }
 
+/// A device-authenticated call to the hub's `/relay/<endpoint>` (relay mode only), with
+/// `extra` appended to the query. The JSON answer, whatever its status.
+pub(crate) fn hub_relay_json(post: bool, endpoint: &str, extra: &str) -> Result<serde_json::Value, String> {
+    let cred = AI_CRED.get().ok_or("this agent is not in relay mode")?;
+    let url = format!("{}&{extra}", ai_url(&cred.base(), endpoint, cred.relay_id(), &cred.token()));
+    let t = Some(std::time::Duration::from_secs(20));
+    let r = if post {
+        crate::relay_redirect::post(cred, &url, crate::relay_redirect::Body::Bytes(Some("application/json"), b"{}"), t)
+    } else {
+        crate::relay_redirect::get(cred, &url, t)
+    };
+    let text = match r {
+        Ok(r) => r.into_string().unwrap_or_default(),
+        Err(ureq::Error::Status(code, r)) => {
+            let body = r.into_string().unwrap_or_default();
+            return serde_json::from_str::<serde_json::Value>(&body).map_err(|_| format!("hub returned {code}: {body}"));
+        }
+        Err(e) => return Err(format!("could not reach the hub: {e}")),
+    };
+    serde_json::from_str(&text).map_err(|_| format!("the hub's answer was not JSON: {}", text.chars().take(200).collect::<String>()))
+}
+
 /// Forward the local chat message up to the hub, which runs the cloud AI loop
 /// (Claude + read-only tools dispatched back down to us) and returns the answer.
 /// The endpoint never sees the API key — it lives on the hub.
@@ -694,6 +716,13 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
             Ok(m) => json_resp(&serde_json::json!({"ok": true, "message": m}), 200),
             Err((st, e)) => json_resp(&serde_json::json!({"ok": false, "error": e}), st),
         },
+        (Method::Post, "/monitor/approval") if is_local => {
+            let q = |k| query_val(&url, k).unwrap_or_default();
+            match crate::monitor::decide_by_person(&q("k"), &q("aid"), &q("decision")) {
+                Ok(m) => json_resp(&serde_json::json!({"ok": true, "message": m}), 200),
+                Err((st, e)) => json_resp(&serde_json::json!({"ok": false, "error": e}), st),
+            }
+        }
         (Method::Post, "/monitor/away") if is_local => {
             let ok = crate::monitor::front(&query_val(&url, "k").unwrap_or_default(), false, None);
             json_resp(&serde_json::json!({"ok": ok}), if ok { 200 } else { 403 })

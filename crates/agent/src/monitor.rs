@@ -193,6 +193,81 @@ pub fn update_by_person(key: &str) -> Result<String, (u16, String)> {
     Ok(format!("updating to {to}; the agent restarts and the monitor comes back"))
 }
 
+/// The approvals waiting for this device on the hub (polled while the mode is on), shown on the
+/// monitor with Allow and Block; and why the hub will not take a decision here, if it will not.
+static APPROVALS: Mutex<(Vec<serde_json::Value>, Option<String>)> = Mutex::new((Vec::new(), None));
+
+/// While monitor mode is on: ask the hub every 3 s which approvals wait for this device.
+fn approvals_poll(gen: u64) {
+    let mut quiet = 0u32;
+    while with(|s| s.on && s.gen == gen) {
+        match crate::http::hub_relay_json(false, "device-approvals", "") {
+            Ok(v) => {
+                let list = v.get("pending").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+                let list: Vec<serde_json::Value> = list.into_iter().map(with_decoded).collect();
+                let off = (v.get("ok").and_then(|o| o.as_bool()) != Some(true)).then(|| v.get("error").and_then(|e| e.as_str()).unwrap_or("").to_string());
+                *APPROVALS.lock().unwrap_or_else(|e| e.into_inner()) = (list, off);
+                quiet = 0;
+            }
+            // Not in relay mode, or an older hub without the route: back off, keep what we had.
+            Err(_) => quiet = (quiet + 1).min(10),
+        }
+        let wait = 3 + quiet as u64 * 3;
+        for _ in 0..wait {
+            if !with(|s| s.on && s.gen == gen) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    *APPROVALS.lock().unwrap_or_else(|e| e.into_inner()) = (Vec::new(), None);
+}
+
+/// An approval as the page shows it: its command decoded when it is base64 (as in the log).
+fn with_decoded(mut a: serde_json::Value) -> serde_json::Value {
+    let d = a.get("detail").and_then(|d| d.as_str()).and_then(decode_command);
+    if let (Some((text, how)), Some(o)) = (d, a.as_object_mut()) {
+        o.insert("decoded".into(), serde_json::json!(text));
+        o.insert("decoded_how".into(), serde_json::json!(how));
+    }
+    a
+}
+
+/// Allow or Block, pressed on the monitor by the person at the device. The hub checks that the
+/// approval is this device's and records the decision as made on the device.
+pub fn decide_by_person(key: &str, aid: &str, decision: &str) -> Result<String, (u16, String)> {
+    if !with(|s| s.on && !s.key.is_empty() && ct_eq(key, &s.key)) {
+        return Err((403, "not this monitor".into()));
+    }
+    let (verb, past) = match decision {
+        "allow" => ("allow", "allowed"),
+        "block" => ("block", "blocked"),
+        _ => return Err((400, "decision must be allow or block".into())),
+    };
+    if aid.is_empty() || !aid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return Err((400, "bad approval id".into()));
+    }
+    let what = {
+        let g = APPROVALS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(a) = g.0.iter().find(|a| a.get("id").and_then(|i| i.as_str()) == Some(aid)) else {
+            return Err((404, "that approval is no longer waiting".into()));
+        };
+        let f = |k: &str| a.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let by = if f("token_name").is_empty() { f("actor_type") } else { f("token_name") };
+        format!("{} {} (requested by {by})", f("action"), f("detail").chars().take(300).collect::<String>())
+    };
+    let v = crate::http::hub_relay_json(true, "device-approvals/decide", &format!("aid={aid}&decision={verb}")).map_err(|e| (502, e))?;
+    if v.get("ok").and_then(|o| o.as_bool()) != Some(true) {
+        let e = v.get("error").and_then(|e| e.as_str()).unwrap_or("the hub refused").to_string();
+        return Err((409, e));
+    }
+    APPROVALS.lock().unwrap_or_else(|e| e.into_inner()).0.retain(|a| a.get("id").and_then(|i| i.as_str()) != Some(aid));
+    let t = format!("{past} on the device: {what}");
+    log(&format!("the person at this device {t}"));
+    record("the person at this device", "agent", &t, "", None, Duration::ZERO);
+    Ok(past.into())
+}
+
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
@@ -853,7 +928,7 @@ pub fn events_json(key: &str, after: u64) -> Option<serde_json::Value> {
         let contact = HUB_CONTACT_MS.load(std::sync::atomic::Ordering::Relaxed);
         Some(serde_json::json!({
             "on": s.on, "closed_by_person": s.closed_by_person, "events": ev, "load": s.load, "device": crate::hostname(),
-            "hub": hub, "hub_contact_ms": contact, "update": UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone().0, "updating": UPDATE.lock().unwrap_or_else(|e| e.into_inner()).1, "version": env!("CARGO_PKG_VERSION"), "now_ms": now_ms(), "armed": s.armed, "wake_lock": s.wake_lock, "prompt": s.prompt,
+            "hub": hub, "hub_contact_ms": contact, "update": UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone().0, "updating": UPDATE.lock().unwrap_or_else(|e| e.into_inner()).1, "version": env!("CARGO_PKG_VERSION"), "now_ms": now_ms(), "approvals": APPROVALS.lock().unwrap_or_else(|e| e.into_inner()).0.clone(), "approvals_off": APPROVALS.lock().unwrap_or_else(|e| e.into_inner()).1.clone(), "armed": s.armed, "wake_lock": s.wake_lock, "prompt": s.prompt,
             "locks": s.armed && LOCK_ON_EXIT.load(std::sync::atomic::Ordering::Relaxed) && crate::screenguard::can_lock(),
         }))
     })
@@ -932,6 +1007,7 @@ pub fn set(enable: bool, actor: &str) -> Result<String, String> {
     }
     std::thread::spawn(move || watchdog(gen));
     std::thread::spawn(move || update_check(gen));
+    std::thread::spawn(move || approvals_poll(gen));
     record(actor, "agent", "turned monitor mode on", "", None, Duration::ZERO);
     match open_window(&url) {
         Ok((child, how)) => {
@@ -1265,8 +1341,16 @@ pub const PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><tit
 .temps{display:grid;grid-template-columns:1fr;gap:2px}.tp{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:#8a93a6}.tp b{color:#d7dce6;font-weight:500}.tp b.warm{color:#f2c94c}.tp b.hot{color:#ff7b72}
 .nic .bar{margin-top:5px}.nic .d{color:#8a93a6;font-size:12px;word-break:break-all;margin-top:2px}.nic .r{display:flex;gap:14px;margin-top:3px;color:#d7dce6;font-size:12px}#lk{font:12px system-ui,sans-serif;color:#f2c94c}
 #upd button{background:#2f6fed;color:#fff;border:0;border-radius:6px;padding:6px 12px;font:600 13px system-ui,sans-serif;cursor:pointer}#upd button:disabled{opacity:.6;cursor:default}.updmsg{color:#f5b942;font:13px system-ui,sans-serif}
+#appr{position:fixed;top:58px;left:16px;width:min(720px,calc(100% - 32px));z-index:5;display:flex;flex-direction:column;gap:10px}
+.ap{background:#141a26;border:2px solid #f2c94c;border-radius:10px;padding:14px 16px;box-shadow:0 8px 30px #000a;font:14px system-ui,sans-serif;color:#d7dce6}
+.ap h3{margin:0 0 8px;font:700 16px system-ui;color:#f2c94c;display:flex;align-items:center;gap:8px}.ap h3 .tr{font:600 11px system-ui;background:#3a2f12;color:#f2c94c;border-radius:8px;padding:1px 8px}
+.ap .rows{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin:8px 0;font-size:13px}.ap .rows span{color:#8a93a6}
+.ap pre{margin:6px 0;background:#0b0e14;border:1px solid #2b3346;border-radius:6px;padding:8px 10px;white-space:pre-wrap;word-break:break-all;color:#fff;font:13px ui-monospace,monospace;max-height:14em;overflow:auto}
+.ap .btns{display:flex;gap:10px;margin-top:10px}.ap button{border:0;border-radius:7px;padding:9px 22px;font:700 15px system-ui;cursor:pointer;color:#fff}.ap .al{background:#2e9e5b}.ap .bl{background:#c94141}.ap button:disabled{opacity:.5;cursor:default}
+.ap .msg{margin-top:6px;color:#ff7b72;font-size:13px}
 </style></head><body>
 <div id="top"><b>IT-AI monitor</b><span id="dev"></span><span id="hub"></span><span id="lk"></span><span id="upd"></span><div id="agents"></div><button id="close" onclick="closeMon()" title="Close the monitor and lock the device (Esc)">Close ✕</button></div>
+<div id="appr"></div>
 <div id="main"><div id="log"><div id="empty">Waiting for the first action…</div></div>
 <div id="side"><div class="k">CPU</div><div class="big" id="cpu">–</div><div class="bar"><i id="cpub" style="width:0"></i></div><div class="cores" id="cores"></div>
 <div class="k">RAM</div><div class="big" id="ram">–</div><div id="ramt" style="color:#8a93a6"></div><div class="bar"><i id="ramb" style="width:0"></i></div>
@@ -1309,6 +1393,7 @@ function wl(){if(!navigator.wakeLock||document.visibilityState!=='visible'||(WL&
 function away(){if(!front())navigator.sendBeacon('/monitor/away?k='+encodeURIComponent(K));}
 function poll(){wl();fetch('/monitor/events?k='+encodeURIComponent(K)+'&after='+AFTER+'&front='+front()+'&wl='+(WL&&!WL.released?1:0)).then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(d){
  var up=document.getElementById('upd');if(d.updating){up.innerHTML='<span class="updmsg">Updating the agent… the monitor comes back in a moment</span>';}else if(d.update){if(!up.dataset.v||up.dataset.v!==d.update){up.dataset.v=d.update;up.innerHTML='<button id="updbtn" onclick="updateAgent()" title="Install IT-AI agent '+esc(d.update)+' from the hub (signed), then restart: the monitor comes back on its own">⬆ Update agent to '+esc(d.update)+'</button>';}}else{up.innerHTML='';up.dataset.v='';}
+ approvals(d.approvals,d.now_ms||Date.now());
  document.getElementById('dev').textContent=d.device||'';
  if(d.hub){var ago=d.hub_contact_ms?Math.max(0,Math.round((d.now_ms-d.hub_contact_ms)/1000)):-1;document.getElementById('hub').innerHTML='Hub <b style="color:#d7dce6">'+esc(d.hub)+'</b> · '+(ago<0?'<span class="stale">not reached yet</span>':ago<=30?'<span class="ok">connected</span> ('+ago+' s ago)':'<span class="stale">last reached '+ago+' s ago</span>');}(d.events||[]).forEach(function(e){add(e);AFTER=e.seq;});legend();
  var l=d.load||{};if(l.cpu!==undefined){document.getElementById('cpu').textContent=l.cpu+'%';document.getElementById('cpub').style.width=Math.min(100,l.cpu)+'%';
@@ -1317,6 +1402,21 @@ function poll(){wl();fetch('/monitor/events?k='+encodeURIComponent(K)+'&after='+
  LOCKS=!!d.locks;document.getElementById('lk').textContent=d.prompt?('⚠ Waiting for you to answer: '+d.prompt):d.locks?'🔒 Closing or leaving this screen locks the device':'';
  if(!d.on){if(d.closed_by_person)document.getElementById('offmsg').textContent=LOCKS?'Monitor closed. The device is locked.':'Monitor closed.';document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},3000);return;}
  setTimeout(poll,1000);}).catch(function(){setTimeout(poll,3000);});}
+var APIDS='';
+function ago(ms){var s=Math.round(ms/1000);return s<60?s+' s':s<3600?Math.round(s/60)+' min':Math.round(s/3600)+' h';}
+function approvals(l,now){var box=document.getElementById('appr');l=l||[];var ids=l.map(function(a){return a.id;}).join(',');
+ if(ids===APIDS){l.forEach(function(a){var e=document.getElementById('exp_'+a.id);if(e&&a.expires)e.textContent=a.expires*1000>now?'in '+ago(a.expires*1000-now):'expired';});return;}APIDS=ids;
+ box.innerHTML=l.map(function(a){var who=a.token_name||a.actor_type||'an agent';
+  return '<div class="ap" id="ap_'+esc(a.id)+'"><h3>⚠ Approval needed on this device<span class="tr">'+esc(a.tier||'')+'</span></h3>'+
+  '<div class="rows"><span>Action</span><b>'+esc(a.action||'')+'</b><span>Requested by</span><b>'+esc(who)+(a.actor_type&&a.token_name?' <span>('+esc(a.actor_type)+')</span>':'')+'</b>'+
+  (a.source?'<span>Via</span><div>'+esc(a.source)+'</div>':'')+(a.reason?'<span>Why held</span><div>'+esc(a.reason)+'</div>':'')+
+  '<span>Asked</span><div>'+(a.created?hm(a.created*1000)+' ('+ago(now-a.created*1000)+' ago)':'')+'</div>'+
+  '<span>Expires</span><div id="exp_'+esc(a.id)+'">'+(a.expires?(a.expires*1000>now?'in '+ago(a.expires*1000-now):'expired'):'')+'</div><span>Approval</span><div>'+esc(a.id)+'</div></div>'+
+  (a.detail?'<pre>'+esc(a.detail)+'</pre>':'')+(a.decoded?'<div style="color:#8a93a6;font-size:12px">decoded ('+esc(a.decoded_how||'')+'):</div><pre>'+esc(a.decoded)+'</pre>':'')+
+  '<div class="btns"><button class="al" onclick="decide(\''+esc(a.id)+'\',\'allow\',this)">✓ Allow</button><button class="bl" onclick="decide(\''+esc(a.id)+'\',\'block\',this)">✕ Block</button></div><div class="msg"></div></div>';}).join('');}
+function decide(id,d,b){var c=document.getElementById('ap_'+id);c.querySelectorAll('button').forEach(function(x){x.disabled=true;});
+ fetch('/monitor/approval?k='+encodeURIComponent(K)+'&aid='+encodeURIComponent(id)+'&decision='+d,{method:'POST'}).then(function(r){return r.json();}).then(function(j){
+  if(j.ok){c.remove();APIDS=APIDS.split(',').filter(function(x){return x!==id;}).join(',');}else{c.querySelectorAll('button').forEach(function(x){x.disabled=false;});c.querySelector('.msg').textContent=j.error||'failed';}}).catch(function(){c.querySelectorAll('button').forEach(function(x){x.disabled=false;});});}
 function updateAgent(){var b=document.getElementById('updbtn');if(b){b.disabled=true;b.textContent='Updating…';}fetch('/monitor/update?k='+encodeURIComponent(K),{method:'POST'}).then(function(r){return r.json();}).then(function(j){if(!j.ok&&b){b.disabled=false;b.textContent='Update failed: '+(j.error||'');}}).catch(function(){});}
 function closeMon(){document.getElementById('offmsg').textContent=LOCKS?'Locking the device…':'Monitor closed.';document.getElementById('off').style.display='flex';fetch('/monitor/close?k='+encodeURIComponent(K),{method:'POST'}).finally(function(){document.getElementById('offmsg').textContent=LOCKS?'Monitor closed. The device is locked.':'Monitor closed.';document.getElementById('off').style.display='flex';setTimeout(function(){window.close();},1500);});}
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closeMon();});
@@ -1476,6 +1576,24 @@ mod tests {
         assert!(!autostarts(None, None));
         let v = upkeep_json();
         assert!(v["monitor_on"].is_boolean());
+    }
+
+    #[test]
+    fn an_on_device_decision_needs_this_monitors_key_and_a_waiting_approval() {
+        assert_eq!(decide_by_person("nope", "apr_1", "allow").unwrap_err().0, 403);
+        with(|s| {
+            s.on = true;
+            s.key = "k-test-appr".into();
+        });
+        assert_eq!(decide_by_person("k-test-appr", "apr_1", "maybe").unwrap_err().0, 400);
+        assert_eq!(decide_by_person("k-test-appr", "apr_1&decision=allow", "block").unwrap_err().0, 400);
+        assert_eq!(decide_by_person("k-test-appr", "apr_not_listed", "allow").unwrap_err().0, 404);
+        let a = with_decoded(serde_json::json!({"id": "apr_2", "detail": "powershell -EncodedCommand ZABpAHIA"}));
+        assert_eq!(a["decoded"], "dir");
+        with(|s| {
+            s.on = false;
+            s.key.clear();
+        });
     }
 
     #[test]

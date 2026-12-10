@@ -1045,6 +1045,14 @@ pending, or update pop-ups (update-notifier, GNOME Software) are enabled.
 checked every 10 minutes over https) serves a newer agent. The person at the device clicks it, the
 agent installs the hub's signed build as the hub's own update would and restarts, and monitor mode
 comes back on the new version. The update is written to the monitor and to agent.log.
+3.35.5: approvals on the device. While monitor mode is on, the monitor asks the hub (3.55.6+)
+every 3 s which approvals wait for this device and shows each as a card with every detail (action,
+the command, decoded when base64, who asked and through which token, why it was held, when it was
+asked and when it expires) and Allow and Block buttons. The hub takes the decision only for this
+device's own approvals and records it as made by "the person at <device> (on the device)"; the
+monitor and agent.log record it too. One tap, no second factor: anything running as the signed-in
+user could press it, so strict governance never takes a decision from the device, and the hub
+setting `device_approvals=off` turns it off.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).

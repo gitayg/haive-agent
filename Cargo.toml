@@ -4,7 +4,7 @@ members = ["crates/agent", "crates/cap", "crates/cli", "crates/crypto", "crates/
 exclude = ["vendor/boringtun", "vendor/tiny_http", "vendor/ureq"]
 
 [workspace.package]
-version = "3.35.4"
+version = "3.35.5"
 edition = "2021"
 license = "MIT"
 
