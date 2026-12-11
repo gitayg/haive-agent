@@ -27,6 +27,32 @@ fn ps(script: &str) -> String {
     format!("powershell -NoProfile -EncodedCommand {b64}")
 }
 
+/// Every installed Linux package, one per line after a `#pkgs` header, tab-separated:
+/// name, version, arch, kind (`manual` when a person installed it, `auto` for a dependency,
+/// empty when the package manager does not say), source (deb, rpm, pacman, apk, snap,
+/// flatpak). The hub's Live analysis reads it (hub 3.55.9+); older hubs show it as text.
+/// Was `apt list --installed | head -60`, which cut the list at 60 packages.
+pub(crate) const LINUX_PACKAGES: &str = r#"printf '#pkgs\tname\tversion\tarch\tkind\tsource\n'
+if command -v dpkg-query >/dev/null 2>&1; then
+  { command -v apt-mark >/dev/null 2>&1 && { echo H; apt-mark showmanual 2>/dev/null | sed 's/:.*//; s/^/M\t/'; }
+    dpkg-query -W -f='P\t${Package}\t${Version}\t${Architecture}\t${db:Status-Status}\n' 2>/dev/null; } |
+  awk -F'\t' '$1=="H"{h=1;next} $1=="M"{m[$2]=1;next} $1=="P"&&$5=="installed"{print $2"\t"$3"\t"$4"\t"(h?(m[$2]?"manual":"auto"):"")"\tdeb"}'
+elif command -v rpm >/dev/null 2>&1; then
+  rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\t\trpm\n' 2>/dev/null
+elif command -v pacman >/dev/null 2>&1; then
+  { pacman -Qqe 2>/dev/null | sed 's/^/M /'; pacman -Q 2>/dev/null | sed 's/^/P /'; } |
+  awk '$1=="M"{m[$2]=1;next} $1=="P"{print $2"\t"$3"\t\t"(m[$2]?"manual":"auto")"\tpacman"}'
+elif command -v apk >/dev/null 2>&1; then
+  { sed 's/[<>=~].*//; s/^/M /' /etc/apk/world 2>/dev/null; apk info -v 2>/dev/null | sed 's/^/P /'; } |
+  awk '$1=="M"{m[$2]=1;next} $1=="P"&&match($2,/-[0-9]/){n=substr($2,1,RSTART-1); print n"\t"substr($2,RSTART+1)"\t\t"(m[n]?"manual":"auto")"\tapk"}'
+fi
+if command -v snap >/dev/null 2>&1; then
+  snap list 2>/dev/null | awk 'NR>1{print $1"\t"$2"\t\t"(($NF~/base|core|snapd/)?"auto":"manual")"\tsnap"}'
+fi
+if command -v flatpak >/dev/null 2>&1; then
+  flatpak list --app --columns=application,version,arch 2>/dev/null | awk -F'\t' '{print $1"\t"$2"\t"$3"\tmanual\tflatpak"}'
+fi"#;
+
 /// The (section, command) set for this OS. Mirrors the hub's manual reports.
 fn commands() -> Vec<(&'static str, String)> {
     match std::env::consts::OS {
@@ -55,7 +81,7 @@ fn commands() -> Vec<(&'static str, String)> {
         ],
         _ => vec![
             ("hardware", "lscpu; echo; free -h; echo; lsblk".into()),
-            ("packages", "apt list --installed 2>/dev/null | head -60 || dpkg -l | head -60".into()),
+            ("packages", LINUX_PACKAGES.into()),
             ("services", "systemctl list-units --type=service --state=running --no-pager | head -40".into()),
             ("processes", "ps aux 2>/dev/null | sort -rk3 | head -25".into()),
             ("network", "ip neigh".into()),
@@ -188,3 +214,22 @@ mod wua_format;
 #[cfg(all(test, not(windows)))]
 #[path = "winupdate/cache.rs"]
 mod wua_cache;
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_packages_tests {
+    /// The Linux package list is whole (not the old first 60) and tab-separated after its header.
+    #[test]
+    fn the_linux_package_list_is_complete() {
+        let out = super::run(super::LINUX_PACKAGES);
+        let mut it = out.lines();
+        assert_eq!(it.next(), Some("#pkgs\tname\tversion\tarch\tkind\tsource"), "{out}");
+        let rows: Vec<&str> = it.collect();
+        assert!(rows.iter().all(|r| r.split('\t').count() == 5), "{out}");
+        if let Ok(o) = std::process::Command::new("sh").arg("-c").arg("dpkg-query -W -f='${db:Status-Status}\\n' | grep -cx installed").output() {
+            let n: usize = String::from_utf8_lossy(&o.stdout).trim().parse().unwrap_or(0);
+            if n > 0 {
+                assert_eq!(rows.iter().filter(|r| r.ends_with("\tdeb")).count(), n, "every installed deb is listed");
+            }
+        }
+    }
+}

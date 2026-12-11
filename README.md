@@ -1053,6 +1053,10 @@ device's own approvals and records it as made by "the person at <device> (on the
 monitor and agent.log record it too. One tap, no second factor: anything running as the signed-in
 user could press it, so strict governance never takes a decision from the device, and the hub
 setting `device_approvals=off` turns it off.
+3.35.6: the Linux installed-software list is complete. Live analysis used to send the first 60
+lines of `apt list --installed`; it now sends every package as tab-separated rows (name, version,
+arch, installed by a person or as a dependency, source) from dpkg, rpm, pacman or apk, plus snap
+and flatpak apps. Hub 3.55.9 shows it as a filterable table.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
