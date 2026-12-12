@@ -203,6 +203,9 @@ fn approvals_poll(gen: u64) {
     while with(|s| s.on && s.gen == gen) {
         match crate::http::hub_relay_json(false, "device-approvals", "") {
             Ok(v) => {
+                // The hub answered: while the monitor is up this keeps its "live" pill a few
+                // seconds fresh (the relay's own long poll may be quiet for 35 s).
+                hub_contact();
                 let list = v.get("pending").and_then(|p| p.as_array()).cloned().unwrap_or_default();
                 let list: Vec<serde_json::Value> = list.into_iter().map(with_decoded).collect();
                 let off = (v.get("ok").and_then(|o| o.as_bool()) != Some(true)).then(|| v.get("error").and_then(|e| e.as_str()).unwrap_or("").to_string());
@@ -1319,7 +1322,7 @@ pub const PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><tit
 <style>
 *{box-sizing:border-box}html,body{margin:0;height:100%;background:#0b0e14;color:#d7dce6;font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 #top{display:flex;align-items:center;gap:16px;padding:10px 16px;border-bottom:1px solid #1f2533;background:#0f131c}
-#top b{font:600 15px system-ui,sans-serif;color:#fff}#dev{color:#8a93a6}#agents{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
+#top b{font:600 15px system-ui,sans-serif;color:#fff;white-space:nowrap}#dev{color:#8a93a6}#agents{display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
 .ag{padding:2px 9px;border-radius:10px;font:12px system-ui,sans-serif;color:#0b0e14}
 #main{display:flex;height:calc(100% - 46px)}#log{flex:4;overflow:auto;padding:12px 16px}#side{flex:1.3;min-width:280px;max-width:460px;border-left:1px solid #1f2533;padding:14px;font:13px system-ui,sans-serif;overflow-y:auto}
 .ev{margin:0 0 12px}.hd{display:flex;gap:8px;align-items:baseline}.t{color:#5fd0e0}.who{font-weight:600}
@@ -1328,7 +1331,14 @@ pub const PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><tit
 .ex{margin:2px 0 0 18px;color:#5c6577}.bad{color:#ff7b72}.act{color:#cdd3de}.note{margin:2px 0 0 18px;padding:6px 10px;border-left:3px solid;background:#141a26;color:#fff;font:15px system-ui,sans-serif;white-space:pre-wrap}
 .k{font:600 11px system-ui;color:#8a93a6;letter-spacing:.06em;margin:16px 0 4px}.k:first-child{margin-top:0}.big{font:600 26px system-ui;color:#fff}
 .bar{height:8px;background:#1f2533;border-radius:4px;overflow:hidden;margin-top:4px}.bar i{display:block;height:100%;background:#5fd0e0}
-#hub{font:12px system-ui,sans-serif;color:#8a93a6}#hub .ok{color:#6fcf97}#hub .stale{color:#ff7b72}
+#live{display:inline-flex;align-items:center;gap:7px;font:600 12.5px system-ui,sans-serif;padding:4px 11px;border-radius:14px;white-space:nowrap}
+#live i{width:9px;height:9px;border-radius:50%;background:currentColor;flex:none}
+#live.ok{color:#6fcf97;background:rgba(79,176,106,.14);border:1px solid rgba(79,176,106,.4)}#live.ok i{animation:lvp 1.6s ease-in-out infinite}
+#live.wait{color:#f2c94c;background:rgba(242,201,76,.12);border:1px solid rgba(242,201,76,.4)}
+#live.bad{color:#ff7b72;background:rgba(255,123,114,.12);border:1px solid rgba(255,123,114,.45)}
+@keyframes lvp{0%,100%{box-shadow:0 0 0 0 rgba(111,207,151,.6)}50%{box-shadow:0 0 0 5px rgba(111,207,151,0)}}
+#clk{font:600 15px ui-monospace,SFMono-Regular,Menlo,monospace;color:#e6e9f2;letter-spacing:.02em;font-variant-numeric:tabular-nums}
+#hub{font:12px system-ui,sans-serif;color:#8a93a6;white-space:nowrap}#hub .ok{color:#6fcf97}#hub .stale{color:#ff7b72}
 #close{margin-left:12px;background:#1f2533;color:#fff;border:1px solid #2b3346;border-radius:6px;padding:6px 12px;font:13px system-ui,sans-serif;cursor:pointer}#close:hover{background:#2b3346}
 .via{font:11px system-ui,sans-serif;color:#8a93a6;border:1px solid #2b3346;border-radius:8px;padding:0 6px}
 #off{display:none;position:fixed;inset:0;background:#0b0e14ee;color:#fff;font:600 28px system-ui;align-items:center;justify-content:center;text-align:center}
@@ -1349,7 +1359,7 @@ pub const PAGE: &str = r##"<!doctype html><html><head><meta charset="utf-8"><tit
 .ap .btns{display:flex;gap:10px;margin-top:10px}.ap button{border:0;border-radius:7px;padding:9px 22px;font:700 15px system-ui;cursor:pointer;color:#fff}.ap .al{background:#2e9e5b}.ap .bl{background:#c94141}.ap button:disabled{opacity:.5;cursor:default}
 .ap .msg{margin-top:6px;color:#ff7b72;font-size:13px}
 </style></head><body>
-<div id="top"><b>IT-AI monitor</b><span id="dev"></span><span id="hub"></span><span id="lk"></span><span id="upd"></span><div id="agents"></div><button id="close" onclick="closeMon()" title="Close the monitor and lock the device (Esc)">Close ✕</button></div>
+<div id="top"><b>IT-AI monitor</b><span id="dev"></span><span id="live" class="lv wait" title="Whether this device can reach the hub right now"><i></i><span id="livet">Connecting to the hub…</span></span><span id="clk" title="This device clock: it ticks every second while the monitor is running"></span><span id="hub"></span><span id="lk"></span><span id="upd"></span><div id="agents"></div><button id="close" onclick="closeMon()" title="Close the monitor and lock the device (Esc)">Close ✕</button></div>
 <div id="appr"></div>
 <div id="main"><div id="log"><div id="empty">Waiting for the first action…</div></div>
 <div id="side"><div class="k">CPU</div><div class="big" id="cpu">–</div><div class="bar"><i id="cpub" style="width:0"></i></div><div class="cores" id="cores"></div>
@@ -1391,11 +1401,21 @@ function legend(){var now=Date.now(),h='',t='';Object.keys(SEEN).forEach(functio
 function front(){return document.hasFocus()&&document.visibilityState==='visible'?1:0;}
 function wl(){if(!navigator.wakeLock||document.visibilityState!=='visible'||(WL&&!WL.released))return;navigator.wakeLock.request('screen').then(function(l){WL=l;}).catch(function(){});}
 function away(){if(!front())navigator.sendBeacon('/monitor/away?k='+encodeURIComponent(K));}
+var LIVE={hub:'',contact:0,skew:0,page:0};
+function two(n){return (n<10?'0':'')+n;}
+function liveTick(){var now=Date.now(),t=new Date(now);document.getElementById('clk').textContent=two(t.getHours())+':'+two(t.getMinutes())+':'+two(t.getSeconds());
+ var el=document.getElementById('live'),tx=document.getElementById('livet'),pg=LIVE.page?Math.round((now-LIVE.page)/1000):-1,st,msg;
+ if(pg>8){st='bad';msg='Agent not responding ('+pg+' s)';}
+ else if(!LIVE.contact){st='wait';msg='Connecting to the hub…';}
+ else{var ago=Math.max(0,Math.round((now+LIVE.skew-LIVE.contact)/1000));if(ago<=12){st='ok';msg='Live · hub connected';}else if(ago<=60){st='wait';msg='Reconnecting… hub last reached '+ago+' s ago';}else{st='bad';msg='Not connected · hub last reached '+(ago<120?ago+' s':Math.round(ago/60)+' min')+' ago';}}
+ if(el.className!=='lv '+st)el.className='lv '+st;if(tx.textContent!==msg)tx.textContent=msg;}
+setInterval(liveTick,1000);
 function poll(){wl();fetch('/monitor/events?k='+encodeURIComponent(K)+'&after='+AFTER+'&front='+front()+'&wl='+(WL&&!WL.released?1:0)).then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(d){
+ LIVE.page=Date.now();LIVE.contact=d.hub_contact_ms||0;LIVE.skew=d.now_ms?(d.now_ms-Date.now()):0;liveTick();
  var up=document.getElementById('upd');if(d.updating){up.innerHTML='<span class="updmsg">Updating the agent… the monitor comes back in a moment</span>';}else if(d.update){if(!up.dataset.v||up.dataset.v!==d.update){up.dataset.v=d.update;up.innerHTML='<button id="updbtn" onclick="updateAgent()" title="Install IT-AI agent '+esc(d.update)+' from the hub (signed), then restart: the monitor comes back on its own">⬆ Update agent to '+esc(d.update)+'</button>';}}else{up.innerHTML='';up.dataset.v='';}
  approvals(d.approvals,d.now_ms||Date.now());
  document.getElementById('dev').textContent=d.device||'';
- if(d.hub){var ago=d.hub_contact_ms?Math.max(0,Math.round((d.now_ms-d.hub_contact_ms)/1000)):-1;document.getElementById('hub').innerHTML='Hub <b style="color:#d7dce6">'+esc(d.hub)+'</b> · '+(ago<0?'<span class="stale">not reached yet</span>':ago<=30?'<span class="ok">connected</span> ('+ago+' s ago)':'<span class="stale">last reached '+ago+' s ago</span>');}(d.events||[]).forEach(function(e){add(e);AFTER=e.seq;});legend();
+ if(d.hub){document.getElementById('hub').innerHTML='Hub <b style="color:#d7dce6" title="'+esc(d.hub)+'">'+esc(String(d.hub).replace(/^https?:\/\//,'').replace(/\/+$/,''))+'</b>';}(d.events||[]).forEach(function(e){add(e);AFTER=e.seq;});legend();
  var l=d.load||{};if(l.cpu!==undefined){document.getElementById('cpu').textContent=l.cpu+'%';document.getElementById('cpub').style.width=Math.min(100,l.cpu)+'%';
  var p=l.mem_total?Math.round(l.mem_used*100/l.mem_total):0;document.getElementById('ram').textContent=p+'%';document.getElementById('ramt').textContent=gb(l.mem_used)+' / '+gb(l.mem_total)+' GB';document.getElementById('ramb').style.width=p+'%';
  document.getElementById('rx').textContent=bps(l.rx_bps);document.getElementById('tx').textContent=bps(l.tx_bps);cores(l.cores);nics(l.nics);disks(l.disks);temps(l.temps);}

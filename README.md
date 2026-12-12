@@ -1072,6 +1072,11 @@ Under strict governance the device refuses the channel. Needs hub 3.56.0.
 still pending, so nobody has to deny it: it never runs, and the dashboard's Approvals shows it as
 withdrawn, by whom and why. Only the token that asked may (the same agent after its MCP restarts
 too, not another agent of the same owner), and only before anyone decides. Needs hub 3.57.0.
+3.38.0: the monitor shows whether the device can reach the hub, and a clock. A pill at the top
+reads "Live · hub connected" (green, pulsing), "Reconnecting… hub last reached N s ago" (amber, after
+12 s without an answer) or "Not connected" (red, after a minute), and "Agent not responding" when
+the agent itself stops answering the page; beside it the device's time ticks with seconds, so a
+frozen screen is plain to see. While the monitor is up the hub is checked every 3 s.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
