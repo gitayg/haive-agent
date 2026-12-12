@@ -623,6 +623,23 @@ impl Controller {
     }
 
     /// `GET /m/approval?id=`: one of this owner's approvals.
+    /// Take back this caller's own pending approval request (hub 3.57.0): only the token that
+    /// asked may, and only while nobody has decided it.
+    pub async fn withdraw_approval(&self, id: &str, reason: &str) -> Result<serde_json::Value, String> {
+        let url = self.hub_url("approval/withdraw", &format!("id={}&reason={}", urlencode(id), urlencode(reason)));
+        let r = self.client.post(url).timeout(Duration::from_secs(10)).send().await.map_err(|e| e.without_url().to_string())?;
+        let status = r.status();
+        let text = r.text().await.map_err(|e| e.without_url().to_string())?;
+        let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| match status.as_u16() {
+            404 | 405 => "this hub cannot withdraw approvals (needs hub 3.57.0)".to_string(),
+            _ => format!("hub returned HTTP {status}: {}", text.chars().take(200).collect::<String>()),
+        })?;
+        if !status.is_success() || v.get("ok").and_then(|x| x.as_bool()) == Some(false) {
+            return Err(v.get("error").and_then(|x| x.as_str()).unwrap_or("withdraw failed").to_string());
+        }
+        Ok(v)
+    }
+
     pub async fn approval(&self, id: &str) -> Result<serde_json::Value, String> {
         let url = self.hub_url("approval", &format!("id={}", urlencode(id)));
         // Bounded, so one hung poll cannot outlast the caller's whole wait.

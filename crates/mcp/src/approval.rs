@@ -43,6 +43,7 @@ pub fn settled_result(s: Settled, fmt: &(dyn Fn(&Value) -> String + Sync)) -> Ca
         Settled::Pending(p) => text(reply::pending_text(&p, &check_hint(&p.id))),
         Settled::Denied { id, approver } => error(reply::denied_text(&id, &approver)),
         Settled::Expired { id } => error(reply::expired_text(&id)),
+        Settled::Withdrawn { id, by } => text(reply::withdrawn_text(&id, &by)),
         Settled::Refused { error: e, blocked } => error(reply::refused_text(&e, blocked)),
     }
 }
@@ -90,8 +91,29 @@ pub fn with_note(note: Option<String>, body: String) -> String {
     }
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct WithdrawArgs {
+    /// the approval id (apr_…) to withdraw
+    id: String,
+    /// why, in a few words (shown in the dashboard)
+    #[serde(default)]
+    reason: String,
+}
+
 #[tool_router(router = approval_router, vis = "pub(crate)")]
 impl Srv {
+    #[tool(description = "Take back one of your own approval requests that is still waiting (you changed your mind, the plan changed, or you asked by mistake), so no human has to deny it. Only the token that asked can withdraw it, and only while it is pending. The action never runs; the IT-AI dashboard shows it as withdrawn, with your reason. Needs hub 3.57.0.")]
+    async fn withdraw_approval(&self, Parameters(a): Parameters<WithdrawArgs>) -> Result<CallToolResult, ErrorData> {
+        Ok(match self.ctl.withdraw_approval(&a.id, &a.reason).await {
+            Ok(v) => text(reply::withdrawn_text(v["id"].as_str().unwrap_or(&a.id), v["approver"].as_str().unwrap_or(""))),
+            Err(e) => {
+                self.auth_check().await;
+                error(format!("[error] {}", crate::jobs::redact_token(&e)))
+            }
+        })
+    }
+
+
     #[tool(description = "Check an approval request by id. A privileged action (run_command with a non-allowlisted program, job_start, run_script, fleet_run, uninstall, power actions, update_agent, dissolve_agent, …) does not run until a human approves it in the IT-AI dashboard; the tool waits up to 60 s and otherwise returns an approval id. This returns its status — still waiting, denied, expired — or, once approved, the action's result.")]
     async fn approval_status(&self, Parameters(a): Parameters<ApprovalArgs>) -> Result<CallToolResult, ErrorData> {
         let v = match self.ctl.approval(&a.id).await {

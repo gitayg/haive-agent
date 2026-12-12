@@ -42,6 +42,7 @@ pub const TOOLS: &[(&str, &str, Tier)] = &[
     ("list_plugins", "catalog", Tier::Read),
     ("approval_status", "catalog", Tier::Read),
     ("list_approvals", "catalog", Tier::Read),
+    ("withdraw_approval", "catalog", Tier::Read),
     ("job_logs", "logs", Tier::Read),
     ("job_list", "logs", Tier::Read),
     ("list_dir", "download", Tier::Read),

@@ -1067,6 +1067,11 @@ on another network, a channel that does not open within 15 s, or one that drops,
 back to the hub route from where the terminal is. The shell is still opened through the hub (its
 checks and audit unchanged), and the hub keeps reading the output for the session recording.
 Under strict governance the device refuses the channel. Needs hub 3.56.0.
+3.37.0: an agent can take back its own approval request. When it changes its mind, the MCP tool
+`withdraw_approval(id, reason)` (or `itai withdraw <id> [reason]`) withdraws a request that is
+still pending, so nobody has to deny it: it never runs, and the dashboard's Approvals shows it as
+withdrawn, by whom and why. Only the token that asked may (the same agent after its MCP restarts
+too, not another agent of the same owner), and only before anyone decides. Needs hub 3.57.0.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).

@@ -104,6 +104,13 @@ enum Cmd {
     },
     /// check an approval request (the id a privileged action printed)
     Approval { id: String },
+    /// take back your own pending approval request (you changed your mind), so nobody has to deny it
+    Withdraw {
+        id: String,
+        /// why, in a few words (shown in the dashboard)
+        #[arg(default_value = "")]
+        reason: String,
+    },
     /// strict governance: sealed approval requests (for approvers)
     Approvals {
         #[command(subcommand)]
@@ -264,6 +271,13 @@ async fn main() {
         Cmd::Approval { id } => match approval::check(&ctl, id, Wait::secs(cli.wait.unwrap_or(0)), &mut std::io::stderr()).await {
             Ok(Step::Stop { text, code }) => approval::stop(&text, code),
             Ok(Step::Run(_)) => Ok(()),
+            Err(e) => Err(e.into()),
+        },
+        Cmd::Withdraw { id, reason } => match ctl.withdraw_approval(id, reason).await {
+            Ok(v) => {
+                println!("{}", reply::withdrawn_text(v["id"].as_str().unwrap_or(id), v["approver"].as_str().unwrap_or("")));
+                Ok(())
+            }
             Err(e) => Err(e.into()),
         },
         Cmd::Approvals { cmd } => gov::approvals(&ctl, cmd).await,

@@ -40,6 +40,7 @@ pub fn step(s: Settled, err: &mut impl Write) -> Step {
         Settled::Pending(p) => Step::Stop { text: reply::pending_text(&p, &check_hint(&p.id)), code: EXIT_PENDING },
         Settled::Denied { id, approver } => Step::Stop { text: reply::denied_text(&id, &approver), code: 1 },
         Settled::Expired { id } => Step::Stop { text: reply::expired_text(&id), code: 1 },
+        Settled::Withdrawn { id, by } => Step::Stop { text: reply::withdrawn_text(&id, &by), code: 1 },
         Settled::Refused { error, blocked } => Step::Stop { text: reply::refused_text(&error, blocked), code: 1 },
     }
 }

@@ -129,6 +129,8 @@ pub enum Settled {
     Pending(Pending),
     Denied { id: String, approver: String },
     Expired { id: String },
+    /// The requester took it back before anyone decided (hub 3.57.0).
+    Withdrawn { id: String, by: String },
     Refused { error: String, blocked: bool },
     DryRun(Value),
 }
@@ -147,6 +149,7 @@ impl Settled {
             }),
             Some("denied") => Some(Settled::Denied { id, approver }),
             Some("expired") => Some(Settled::Expired { id }),
+            Some("withdrawn") => Some(Settled::Withdrawn { id, by: approver }),
             _ => None,
         }
     }
@@ -180,6 +183,11 @@ pub fn approved_line(id: &str, approver: &str) -> String {
 pub fn denied_text(id: &str, approver: &str) -> String {
     let by = if approver.is_empty() { String::new() } else { format!(" by {approver}") };
     format!("Denied{by} in the IT-AI dashboard (approval id {id}). The action did not run. Do not retry it or reach the same result another way; tell the user.")
+}
+
+pub fn withdrawn_text(id: &str, by: &str) -> String {
+    let by = if by.is_empty() { String::new() } else { format!(" by {by}") };
+    format!("Approval {id} was withdrawn{by}. The action did not run and nobody needs to decide it.")
 }
 
 pub fn expired_text(id: &str) -> String {
