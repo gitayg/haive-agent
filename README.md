@@ -1057,6 +1057,16 @@ setting `device_approvals=off` turns it off.
 lines of `apt list --installed`; it now sends every package as tab-separated rows (name, version,
 arch, installed by a person or as a dependency, source) from dpkg, rpm, pacman or apk, plus snap
 and flatpak apps. Hub 3.55.9 shows it as a filterable table.
+3.36.0: the dashboard shell goes straight over the LAN. When the browser and the device are on one
+network, the dashboard offers the device a WebRTC data channel; the hub carries only the offer and
+the answer (addresses and DTLS fingerprints), and keys and output then go between them over UDP,
+DTLS-encrypted end to end, with "LAN direct" shown on the terminal. The device offers only its
+private IPv4 addresses (ICE-lite, on UDP at its LAN port; on Windows the rule "IT-AI LAN direct
+(WebRTC)" allows that port from the local subnet only, added at the first such shell). A browser
+on another network, a channel that does not open within 15 s, or one that drops, keeps or goes
+back to the hub route from where the terminal is. The shell is still opened through the hub (its
+checks and audit unchanged), and the hub keeps reading the output for the session recording.
+Under strict governance the device refuses the channel. Needs hub 3.56.0.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).

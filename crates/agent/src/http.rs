@@ -760,6 +760,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         }
         (Method::Get, "/schedule/list") => json_resp(&crate::schedule::list(), 200),
         (Method::Post, "/shell/open") => shell_open_ep(cfg),
+        (Method::Post, "/shell/rtc") => shell_rtc_ep(&mut req, &url, cfg),
         (Method::Get, "/shell/read") => shell_read_ep(&url),
         (Method::Post, "/shell/input") => shell_input_ep(&mut req, &url),
         (Method::Post, "/shell/resize") => {
@@ -1131,6 +1132,22 @@ fn shell_open_ep(cfg: &Config) -> Resp {
     match crate::shell::open() {
         Some(sid) => json_resp(&serde_json::json!({"ok": true, "sid": sid}), 200),
         None => json_resp(&serde_json::json!({"ok": false, "error": "failed to start shell"}), 500),
+    }
+}
+
+/// POST /shell/rtc?sid= with the browser's SDP offer → the answer SDP (webrtc.rs): the dashboard's
+/// shell `sid` then runs straight over the LAN. The hub forwards this as it does /shell/open.
+fn shell_rtc_ep(req: &mut Request, url: &str, cfg: &Config) -> Resp {
+    if !cfg.exec_enabled {
+        return json_resp(&serde_json::json!({"ok": false, "error": "shell disabled"}), 403);
+    }
+    let sid = query_val(url, "sid").unwrap_or_default();
+    let mut body = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 64 * 1024), &mut body);
+    let offer = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v.get("sdp").and_then(|s| s.as_str()).map(String::from)).unwrap_or(body);
+    match crate::webrtc::answer(&sid, &offer) {
+        Ok(sdp) => json_resp(&serde_json::json!({"ok": true, "type": "answer", "sdp": sdp}), 200),
+        Err((st, e)) => json_resp(&serde_json::json!({"ok": false, "error": e}), st),
     }
 }
 

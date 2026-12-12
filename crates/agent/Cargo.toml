@@ -55,6 +55,9 @@ self-replace = "1"
 portable-pty = "0.8"
 ruzstd = "0.9.1"
 
+# WebRTC for the dashboard shell over the LAN (agent 3.36.0, webrtc.rs): sans-IO, DTLS/SRTP on aws-lc-rs.
+str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+
 # setsid() when backgrounding, so the detached agent survives the terminal/SSH
 # closing (the Unix analog of the Windows job-breakaway below).
 [target.'cfg(unix)'.dependencies]

@@ -48,6 +48,7 @@ mod screen;
 mod screenguard;
 mod securedesk;
 mod shell;
+mod webrtc;
 mod tls;
 #[cfg(target_os = "linux")]
 #[cfg_attr(not(feature = "screen"), path = "wayland_headless.rs")]
@@ -610,6 +611,7 @@ fn main() {
 
     let password = lan_password(&args);
     let port: u16 = env_or("SCREEN_PORT", "8765").parse().unwrap_or(8765);
+    webrtc::set_port(port);
     let quality: u8 = env_or("SCREEN_QUALITY", "60").parse().unwrap_or(60);
     let max_width: u32 = env_or("SCREEN_MAXW", "1600").parse().unwrap_or(1600);
     let monitor: usize = env_or("SCREEN_MONITOR", "0").parse().unwrap_or(0);
