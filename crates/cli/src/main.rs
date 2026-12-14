@@ -104,6 +104,37 @@ enum Cmd {
     },
     /// check an approval request (the id a privileged action printed)
     Approval { id: String },
+    /// monitor mode: show, full screen on the device's display, what AI agents do to it (on), or close it (off)
+    Monitor {
+        device: String,
+        /// on or off
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
+    /// share a device's file with another IT-AI instance: prints a bundle (itai-share:…) for its `itai fetch-share`
+    Share {
+        device: String,
+        path: String,
+        /// how long the bundle works, 5 to 10080 (default 60)
+        #[arg(long)]
+        minutes: Option<u64>,
+        /// downloads it allows, 1 to 20 (default 3)
+        #[arg(long)]
+        uses: Option<u64>,
+    },
+    /// pull a file another IT-AI instance shared (its bundle) onto a device: LAN-direct when possible
+    FetchShare {
+        device: String,
+        bundle: String,
+        #[arg(long)]
+        dir: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// the files you shared to other instances
+    Shares,
+    /// end a share now
+    Unshare { id: String },
     /// whether calls to a device go LAN-direct, and if not, why (each address, the error, a hint)
     Lan { device: String },
     /// take back your own pending approval request (you changed your mind), so nobody has to deny it
@@ -199,6 +230,97 @@ pub(crate) async fn device_step(ctl: &Controller, target: &str, op: Op, o: Opts)
     }
 }
 
+/// Monitor mode through the hub's `/m/monitor` (as the MCP `monitor` tool): the agent mints a
+/// fresh page key each time, so there is no URL to carry over an agent restart.
+async fn cmd_monitor(ctl: &Controller, target: &str, on: bool, o: Opts) -> R {
+    let q = format!("target={}&on={}{}", it_ai_direct::op::urlencode(target), on as u8, if o.dry_run { "&dry_run=1" } else { "" });
+    let resp = ctl.client().get(ctl.hub_url("monitor", &q)).send().await?;
+    let r = reply::read(resp).await?;
+    match approval::resolve(ctl, r, o.wait, &mut std::io::stderr()).await {
+        Step::Run(v) => match v["message"].as_str() {
+            Some(m) if v["ok"] != false => {
+                println!("{m}");
+                Ok(())
+            }
+            Some(m) => Err(m.to_string().into()),
+            None => Err(reply::result_text(&v).into()),
+        },
+        Step::Stop { text, code } => approval::stop(&text, code),
+    }
+}
+
+async fn cmd_share(ctl: &Controller, device: &str, path: &str, minutes: Option<u64>, uses: Option<u64>, o: Opts) -> R {
+    let t = ctl.resolve(device).await?;
+    let mut q = format!("target={}&path={}", it_ai_direct::op::urlencode(&t), it_ai_direct::op::urlencode(path));
+    for (k, v) in [("minutes", minutes), ("uses", uses)] {
+        if let Some(v) = v {
+            q.push_str(&format!("&{k}={v}"));
+        }
+    }
+    let v = hub_step(ctl, ctl.client().post(ctl.hub_url("share", &q)), o).await?;
+    println!("{}", it_ai_direct::share::created_text(&v));
+    Ok(())
+}
+
+/// `itai shares` (no id) or `itai unshare <id>`.
+async fn cmd_shares(ctl: &Controller, revoke: Option<&str>) -> R {
+    let v: serde_json::Value = match revoke {
+        None => ctl.client().get(ctl.hub_url("shares", "")).send().await?.json().await.unwrap_or_default(),
+        Some(id) => ctl.client().post(ctl.hub_url("share/revoke", &format!("id={}", it_ai_direct::op::urlencode(id)))).send().await?.json().await.unwrap_or_default(),
+    };
+    if v["ok"] != true {
+        return Err(v["error"].as_str().unwrap_or("the hub refused (it needs hub 3.62.0)").to_string().into());
+    }
+    match revoke {
+        None => println!("{}", it_ai_direct::share::list_text(&v)),
+        Some(id) => println!("share {id} revoked"),
+    }
+    Ok(())
+}
+
+/// Send a hub request, settle an approval, and hand back the JSON when it says ok.
+async fn hub_step(ctl: &Controller, rb: reqwest::RequestBuilder, o: Opts) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let r = reply::read(rb.send().await?).await?;
+    match approval::resolve(ctl, r, o.wait, &mut std::io::stderr()).await {
+        Step::Run(v) if v["ok"] == true => Ok(v),
+        Step::Run(v) => Err(v["error"].as_str().map(String::from).unwrap_or_else(|| reply::result_text(&v)).into()),
+        Step::Stop { text, code } => approval::stop(&text, code),
+    }
+}
+
+async fn cmd_fetch_share(ctl: &Controller, target: &str, bundle: &str, dir: &Option<String>, name: &Option<String>, o: Opts) -> R {
+    let mut q = format!("target={}", it_ai_direct::op::urlencode(target));
+    for (k, v) in [("dir", dir), ("name", name)] {
+        if let Some(v) = v.as_deref().filter(|v| !v.is_empty()) {
+            q.push_str(&format!("&{k}={}", it_ai_direct::op::urlencode(v)));
+        }
+    }
+    let body = serde_json::json!({"share": bundle}).to_string();
+    let v = hub_step(ctl, ctl.client().post(ctl.hub_url("fetch-share", &q)).header("Content-Type", "application/json").body(body), o).await?;
+    let job = v["job"].as_str().unwrap_or("").to_string();
+    let sq = format!("target={}&job={}", it_ai_direct::op::urlencode(target), it_ai_direct::op::urlencode(&job));
+    eprintln!("pulling to {}…", v["dest"].as_str().unwrap_or("the device"));
+    for _ in 0..(16 * 30) {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let st: serde_json::Value = match ctl.client().get(ctl.hub_url("file-status", &sq)).send().await {
+            Ok(r) => r.json().await.unwrap_or_default(),
+            Err(_) => continue,
+        };
+        if st["done"] == true {
+            if st["success"] != true {
+                return Err(format!("fetch failed: {}", st["error"].as_str().unwrap_or("unknown")).into());
+            }
+            let via = st["via"].as_str().filter(|x| !x.is_empty()).map(|x| format!(", via {x}")).unwrap_or_default();
+            println!("fetched {} bytes to {} (sha256 verified){via}", st["bytes"].as_u64().unwrap_or(0), st["path"].as_str().unwrap_or("the device"));
+            return Ok(());
+        }
+        if st["error"] == "unknown job" {
+            return Err("the device forgot the job (its agent restarted?)".into());
+        }
+    }
+    Err(format!("still pulling after 16 minutes (job {job})").into())
+}
+
 async fn cmd_exec(ctl: &Controller, target: &str, command: &[String], o: Opts) -> R {
     let op = Op::post_json("exec", serde_json::json!({"cmd": command.join(" ")}))
         .target_in_body()
@@ -275,6 +397,20 @@ async fn main() {
             Ok(Step::Run(_)) => Ok(()),
             Err(e) => Err(e.into()),
         },
+        Cmd::Monitor { device, state } => match ctl.resolve(device).await {
+            Ok(t) => cmd_monitor(&ctl, &t, state == "on", o).await,
+            Err(e) => Err(e.into()),
+        },
+        Cmd::Share { device, path, minutes, uses } => cmd_share(&ctl, device, path, *minutes, *uses, o).await,
+        Cmd::FetchShare { device, bundle, dir, name } => match it_ai_direct::share::bundle_arg(bundle) {
+            Ok(b) => match ctl.resolve(device).await {
+                Ok(t) => cmd_fetch_share(&ctl, &t, &b, dir, name, o).await,
+                Err(e) => Err(e.into()),
+            },
+            Err(e) => Err(e.into()),
+        },
+        Cmd::Shares => cmd_shares(&ctl, None).await,
+        Cmd::Unshare { id } => cmd_shares(&ctl, Some(id)).await,
         Cmd::Lan { device } => match ctl.resolve(device).await {
             Ok(t) => {
                 let c = ctl.lan_check(&t).await;

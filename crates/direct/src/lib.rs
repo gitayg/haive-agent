@@ -32,6 +32,7 @@ pub mod lancheck;
 pub mod op;
 pub mod reply;
 pub mod route;
+pub mod share;
 #[cfg(any(test, feature = "test-hub"))]
 pub mod testhub;
 

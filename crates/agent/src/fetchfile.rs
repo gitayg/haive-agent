@@ -32,6 +32,8 @@ pub struct FetchReq {
     pub job: String,
     /// fetch_url (`"public": true`): the public-only policy in `public`. push_file never sets it.
     pub public: bool,
+    /// fetch_share (3.40.0): LAN legs to try first and the link's secret (`share`). Always public.
+    pub share: Option<share::Share>,
 }
 
 /// 64 hex characters, lowercased; anything else is None.
@@ -48,8 +50,10 @@ pub fn parse(body: &str) -> Result<FetchReq, (&'static str, u16)> {
         return Err(("need url, name, job", 200));
     }
     let sha256 = valid_sha256(&field("sha256")).ok_or(("need sha256: 64 hex characters", 400))?;
-    let public = v.get("public").and_then(|x| x.as_bool()) == Some(true);
-    Ok(FetchReq { url, sha256, dir: field("dir"), name, job, public })
+    let share = v.get("share").filter(|x| x.is_object()).map(share::parse);
+    // A share's internet link is held to the public-only policy whatever the body says.
+    let public = share.is_some() || v.get("public").and_then(|x| x.as_bool()) == Some(true);
+    Ok(FetchReq { url, sha256, dir: field("dir"), name, job, public, share })
 }
 
 /// The destination folder must already exist (as for `/upload`): refuse before any
@@ -119,10 +123,21 @@ pub fn open(url: &str, public: bool) -> Result<ureq::Response, String> {
 }
 
 pub(crate) fn open_with(url: &str, public: bool, lookup: Lookup) -> Result<ureq::Response, String> {
+    open_keyed(url, public, lookup, None)
+}
+
+/// `open_with`, sending a share link's secret in `X-IT-AI-Share-Key` (never in the URL, which
+/// proxies and logs keep) on the first request only: a redirect elsewhere does not get it.
+pub(crate) fn open_keyed(url: &str, public: bool, lookup: Lookup, key: Option<&str>) -> Result<ureq::Response, String> {
+    let first = url.to_string();
     let resolve = move |netloc: &str| if public { public::keep_public(lookup(netloc)?) } else { lookup(netloc) };
     let agent = ureq::AgentBuilder::new().redirects(0).timeout(TIMEOUT).resolver(resolve).build();
     follow(url, public, |cur| {
-        let resp = match agent.get(cur.as_str()).call() {
+        let mut rq = agent.get(cur.as_str());
+        if let Some(k) = key.filter(|_| cur.as_str() == first) {
+            rq = rq.set(share::KEY_HEADER, k);
+        }
+        let resp = match rq.call() {
             Ok(r) => r,
             Err(ureq::Error::Status(code, _)) => return Err(format!("GET {} failed: HTTP {code}", shown(cur))),
             Err(ureq::Error::Transport(t)) => {
@@ -148,7 +163,29 @@ pub(crate) fn open_with(url: &str, public: bool, lookup: Lookup) -> Result<ureq:
 /// `<dest>.part`, renamed over `dest` only when the hash matches; on any failure
 /// the part file is removed.
 pub fn fetch_to_file(url: &str, dest: &str, sha256: &str, public: bool) -> Result<u64, String> {
-    let resp = open(url, public)?;
+    save(open(url, public)?, dest, sha256)
+}
+
+/// A shared file: each LAN leg in turn, then the internet link. Ok carries the bytes and the
+/// route ("LAN from 192.168.1.20" or "the source hub's link", with why the LAN was not used).
+pub fn fetch_share(url: &str, dest: &str, sha256: &str, sh: &share::Share) -> Result<(u64, String), String> {
+    let mut lan_fail = Vec::new();
+    for (u, cap) in &sh.lan {
+        match share::open_lan(u, cap, &sh.ca).and_then(|r| save(r, dest, sha256)) {
+            Ok(n) => return Ok((n, format!("LAN from {}", Url::parse(u).ok().and_then(|x| x.host_str().map(String::from)).unwrap_or_default()))),
+            Err(e) => lan_fail.push(e),
+        }
+    }
+    let key = Some(sh.key.as_str()).filter(|k| !k.is_empty());
+    let why = match lan_fail.is_empty() {
+        true => String::new(),
+        false => format!(" (LAN not used: {})", lan_fail.join("; ")),
+    };
+    let n = open_keyed(url, true, public::system, key).and_then(|r| save(r, dest, sha256)).map_err(|e| format!("{e}{why}"))?;
+    Ok((n, format!("the source hub's link{why}")))
+}
+
+fn save(resp: ureq::Response, dest: &str, sha256: &str) -> Result<u64, String> {
     let tmp = format!("{dest}.part");
     let mut file = std::fs::File::create(&tmp).map_err(|e| format!("create: {e}"))?;
     let copied = (|| {
@@ -183,5 +220,6 @@ pub fn fetch_to_file(url: &str, dest: &str, sha256: &str, public: bool) -> Resul
 }
 
 pub mod public;
+pub mod share;
 #[cfg(test)]
 mod tests;

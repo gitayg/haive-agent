@@ -55,7 +55,8 @@ pub fn fetch_query(target: &str, a: &FetchArgs) -> String {
 /// A finished `/file-status`, the way fetch_url reports it.
 pub fn fmt_done(st: &Value) -> String {
     if st["success"].as_bool().unwrap_or(false) {
-        format!("fetched {} bytes to {} (sha256 verified)", st["bytes"].as_u64().unwrap_or(0), st["path"].as_str().unwrap_or("device"))
+        let via = st["via"].as_str().filter(|v| !v.is_empty()).map(|v| format!(", via {v}")).unwrap_or_default();
+        format!("fetched {} bytes to {} (sha256 verified){via}", st["bytes"].as_u64().unwrap_or(0), st["path"].as_str().unwrap_or("device"))
     } else {
         format!("[error] fetch failed: {}", st["error"].as_str().unwrap_or("unknown"))
     }
@@ -80,7 +81,15 @@ impl Srv {
         }
         let job = v["job"].as_str().unwrap_or("").to_string();
         let dest = v["dest"].as_str().unwrap_or("the device").to_string();
-        let status_q = format!("target={}&job={}", urlencode(&target), urlencode(&job));
+        Ok(self.wait_fetch(&target, &job, &dest, note).await)
+    }
+}
+
+impl Srv {
+    /// Wait for a device's `/fetch-file` job (fetch_url, fetch_share) and report it.
+    pub(crate) async fn wait_fetch(&self, target: &str, job: &str, dest: &str, note: Option<String>) -> CallToolResult {
+        let (job, dest) = (job.to_string(), dest.to_string());
+        let status_q = format!("target={}&job={}", urlencode(target), urlencode(&job));
         let deadline = tokio::time::Instant::now() + FETCH_DEADLINE;
         while tokio::time::Instant::now() < deadline {
             tokio::time::sleep(self.wait.every).await;
@@ -91,14 +100,14 @@ impl Srv {
             self.seen.status(resp.status().as_u16());
             let st: Value = resp.json().await.unwrap_or_default();
             if st["done"].as_bool().unwrap_or(false) {
-                return Ok(text(with_note(note, fmt_done(&st))));
+                return text(with_note(note, fmt_done(&st)));
             }
             // The agent forgot the job: it restarted, and the download died with it.
             if st["error"] == "unknown job" {
-                return Ok(text(with_note(note, format!("[error] the device no longer knows download job {job} (the agent restarted?); nothing was saved to {dest}"))));
+                return text(with_note(note, format!("[error] the device no longer knows download job {job} (the agent restarted?); nothing was saved to {dest}")));
             }
         }
-        Ok(text(with_note(note, format!("[error] the download to {dest} had not finished after 16 minutes (job {job})"))))
+        text(with_note(note, format!("[error] the download to {dest} had not finished after 16 minutes (job {job})")))
     }
 }
 

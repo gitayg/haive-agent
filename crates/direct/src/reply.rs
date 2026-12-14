@@ -278,6 +278,8 @@ pub fn result_text(v: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Null => "(no output)".to_string(),
         _ if v.get("results").is_some() => fmt_fleet(v),
+        // An approved share_file: the same text as one that needed no approval.
+        _ if v["share"].as_str().is_some_and(|b| b.starts_with("itai-share:")) => crate::share::created_text(v),
         _ if v.get("stdout").is_some() || v.get("stderr").is_some() => {
             let s = format!("{}{}", v["stdout"].as_str().unwrap_or(""), v["stderr"].as_str().unwrap_or(""));
             match v["code"].as_i64() {

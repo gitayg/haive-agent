@@ -1083,6 +1083,17 @@ The new MCP tool `lan_check(device)` (and `itai lan <device>`) probes afresh and
 address the hub knows, the local address this computer would use to reach it, the error, and a
 hint: macOS Local Network permission for "no route to host", a VPN or zero-trust client, Wi-Fi
 client isolation or a firewall for timeouts. The probe now allows 0.8 s to connect and 3 s in all.
+3.40.0: files move between IT-AI instances (two hubs: another team, the sandbox, a customer).
+`share_file(device, path)` (`itai share <device> <path>`) on hub A answers a share bundle,
+`itai-share:…`, a secret good for 60 minutes and 3 downloads by default (privileged: a human may
+approve it); `fetch_share(device, bundle)` (`itai fetch-share <device> <bundle>`) on hub B has its
+device pull the file. When the two devices share a network the pull is LAN-direct: device B calls
+device A's new `/share` endpoint with a capability hub A signed for that one path (single use, kept
+spent on disk across restarts, refused under strict governance), trusting only hub A's CA. Otherwise
+it takes hub A's link, `/m/s/<id>/<name>`, with the secret in a header; hub A streams the file from
+the device in 8 MiB ranges (`/download?offset=&len=`). Either way the file is kept only if its
+sha256 matches, and the result says which way it came. `list_shares` / `itai shares` and
+`revoke_share` / `itai unshare <id>` manage them. Also `itai monitor <device> on|off`.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).

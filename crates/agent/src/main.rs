@@ -48,6 +48,7 @@ mod screen;
 mod screenguard;
 mod securedesk;
 mod shell;
+mod sharespent;
 mod webrtc;
 mod tls;
 #[cfg(target_os = "linux")]

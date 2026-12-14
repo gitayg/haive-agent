@@ -569,6 +569,13 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         let _ = req.respond(Response::from_string(format!("{path} is not reachable over E2E1")).with_status_code(403));
         return;
     }
+    // A file shared to another IT-AI instance (agent 3.40.0): a device enrolled elsewhere pulls it
+    // over the LAN with the share capability this device's hub signed, and no LAN token (it is
+    // not this hub's controller). Nothing else is reachable that way.
+    if method == Method::Get && path == "/share" {
+        share_ep(req, &url, cfg);
+        return;
+    }
     let local_exempt = is_local && (cfg.direct_token.is_empty() || !privileged_path(&path));
     if !local_exempt && !e2e_inner && !authorized(&req, cfg) {
         let _ = req.respond(
@@ -1681,6 +1688,8 @@ struct FetchStatus {
     bytes: u64,
     path: String,
     error: String,
+    /// How a shared file came (fetch_share): over the LAN or the source hub's link.
+    via: String,
 }
 
 fn fetch_jobs() -> &'static std::sync::Mutex<std::collections::HashMap<String, FetchStatus>> {
@@ -1692,7 +1701,7 @@ fn fetch_jobs() -> &'static std::sync::Mutex<std::collections::HashMap<String, F
 fn fetch_file_ep(req: &mut Request, cfg: &Config) -> Resp {
     let mut b = String::new();
     let _ = req.as_reader().read_to_string(&mut b);
-    let crate::fetchfile::FetchReq { url, sha256: sha, dir, name, job, public } = match crate::fetchfile::parse(&b) {
+    let crate::fetchfile::FetchReq { url, sha256: sha, dir, name, job, public, share } = match crate::fetchfile::parse(&b) {
         Ok(r) => r,
         Err((e, code)) => return json_resp(&serde_json::json!({"ok": false, "error": e}), code),
     };
@@ -1702,16 +1711,19 @@ fn fetch_file_ep(req: &mut Request, cfg: &Config) -> Resp {
     };
     fetch_jobs().lock().unwrap().insert(
         job.clone(),
-        FetchStatus { done: false, ok: false, bytes: 0, path: dest.clone(), error: String::new() },
+        FetchStatus { done: false, ok: false, bytes: 0, path: dest.clone(), error: String::new(), via: String::new() },
     );
     let (u, s, j, d) = (url, sha, job.clone(), dest.clone());
     std::thread::spawn(move || {
-        let res = crate::fetchfile::fetch_to_file(&u, &d, &s, public);
+        let res = match &share {
+            Some(sh) => crate::fetchfile::fetch_share(&u, &d, &s, sh),
+            None => crate::fetchfile::fetch_to_file(&u, &d, &s, public).map(|n| (n, String::new())),
+        };
         let mut m = fetch_jobs().lock().unwrap();
         if let Some(e) = m.get_mut(&j) {
             e.done = true;
             match res {
-                Ok(n) => { e.ok = true; e.bytes = n; }
+                Ok((n, via)) => { e.ok = true; e.bytes = n; e.via = via; }
                 Err(err) => { e.ok = false; e.error = err; }
             }
         }
@@ -1770,11 +1782,64 @@ fn file_status_ep(url: &str) -> Resp {
     }
     match fetch_jobs().lock().unwrap().get(&job) {
         Some(s) => json_resp(
-            &serde_json::json!({"ok": true, "done": s.done, "success": s.ok, "bytes": s.bytes, "path": s.path, "error": s.error}),
+            &serde_json::json!({"ok": true, "done": s.done, "success": s.ok, "bytes": s.bytes, "path": s.path, "error": s.error, "via": s.via}),
             200,
         ),
         None => json_resp(&serde_json::json!({"ok": false, "done": false, "error": "unknown job"}), 200),
     }
+}
+
+/// `GET /share?path=…` with `X-IT-AI-Capability`: a capability for op `share` bound to this
+/// device and that exact path, signed by this device's hub when someone shared the file to
+/// another instance (`share_file`). Single use, valid until the share expires, refused under
+/// strict governance. The file is streamed, not read into memory.
+fn share_ep(req: Request, url: &str, cfg: &Config) {
+    let respond = |req: Request, code: u16, msg: &str| {
+        let _ = req.respond(Response::from_string(msg).with_status_code(code));
+    };
+    if crate::gov::strict() {
+        return respond(req, 403, "this device is under strict governance: files are not shared over the LAN");
+    }
+    let path = query_val(url, "path").map(|v| percent_decode(&v)).unwrap_or_default();
+    let Some(keys) = CAP_KEYS.get() else { return respond(req, 403, it_ai_cap::CapError::Missing.as_str()) };
+    let now = unix_now();
+    let token = header_value(&req, it_ai_cap::HEADER).unwrap_or_default();
+    let ok = it_ai_cap::parse_and_verify_keys(token.trim(), &keys.accepted(), &keys.dev, "share", &path, now)
+        .map_err(|e| e.as_str());
+    let spent = ok.and_then(|p| {
+        let dir = std::path::Path::new(&crate::persistence::home()).join(".it-ai");
+        crate::sharespent::claim(&dir, &p.nonce, p.exp, now)
+    });
+    if let Err(e) = spent {
+        return respond(req, 403, e);
+    }
+    let file = match resolve_path(cfg, &path) {
+        Some(full) if full.is_file() => std::fs::File::open(&full),
+        _ => return respond(req, 404, "not a file"),
+    };
+    match file {
+        Ok(f) => {
+            let from = req.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+            eprintln!("share: sending {path} to {from} (LAN, another IT-AI instance)");
+            let _ = req.respond(Response::from_file(f).with_header(hdr("Content-Type", "application/octet-stream")));
+        }
+        Err(_) => respond(req, 500, "read failed"),
+    }
+}
+
+/// Largest slice `/download?offset=…&len=…` returns (agent 3.40.0), so the hub can stream a
+/// big file in bounded pieces instead of holding all of it.
+const RANGE_MAX: u64 = 16 * 1024 * 1024;
+
+/// A slice of a file, and its total size.
+fn read_range(full: &std::path::Path, offset: u64, len: u64) -> std::io::Result<(Vec<u8>, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(full)?;
+    let size = f.metadata()?.len();
+    f.seek(SeekFrom::Start(offset.min(size)))?;
+    let mut buf = Vec::new();
+    f.take(len.min(RANGE_MAX)).read_to_end(&mut buf)?;
+    Ok((buf, size))
 }
 
 fn download_ep(url: &str, cfg: &Config) -> Resp {
@@ -1784,6 +1849,16 @@ fn download_ep(url: &str, cfg: &Config) -> Resp {
         if let Some(v) = kv.strip_prefix("path=") {
             path = percent_decode(v);
         }
+    }
+    let offset = query_val(url, "offset").and_then(|v| v.parse::<u64>().ok());
+    if let (Some(offset), Some(full)) = (offset, resolve_path(cfg, &path).filter(|f| f.is_file())) {
+        let len = query_val(url, "len").and_then(|v| v.parse::<u64>().ok()).unwrap_or(RANGE_MAX);
+        return match read_range(&full, offset, len) {
+            Ok((bytes, size)) => Response::from_data(bytes)
+                .with_header(hdr("Content-Type", "application/octet-stream"))
+                .with_header(hdr("X-File-Size", &size.to_string())),
+            Err(_) => json_resp(&serde_json::json!({"ok": false, "error": "read failed"}), 500),
+        };
     }
     match resolve_path(cfg, &path) {
         Some(full) if full.is_file() => match std::fs::read(&full) {
