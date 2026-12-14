@@ -157,14 +157,14 @@ pub async fn run(srv: &Srv, job: Job, src: Arc<dyn Source>, tune: Tuning) -> Res
         job,
     });
     let t0 = Instant::now();
-    if !x.ctl.is_direct(&x.job.target).await {
-        return via_hub(srv, &x, None, None, t0).await;
+    if let Some(why) = x.ctl.relay_reason(&x.job.target).await {
+        return via_hub(srv, &x, None, Some(format!("LAN-direct not used ({why}), so it went through the hub; lan_check has details")), t0).await;
     }
     let id = new_id();
     match via_lan(&x, &id).await {
         Ok(st) => Ok(text(report(&x, &st, "lan", t0, None))),
         Err(Fail::Fatal(e)) => Ok(text(format!("[error] {e}"))),
-        Err(Fail::Net(why)) => via_hub(srv, &x, Some(id), Some(why), t0).await,
+        Err(Fail::Net(why)) => via_hub(srv, &x, Some(id), Some(format!("LAN-direct failed ({why}), so it finished through the hub")), t0).await,
     }
 }
 
@@ -193,8 +193,9 @@ fn report(x: &Xfer, st: &Value, route: &str, t0: Instant, lan: Option<&str>) -> 
         st["path"].as_str().unwrap_or("device"),
         x.comp.summary()
     );
-    if let Some(why) = lan {
-        s.push_str(&format!("; LAN-direct failed ({why}), so it finished through the hub"));
+    if let Some(note) = lan {
+        s.push_str("; ");
+        s.push_str(note);
     }
     s
 }

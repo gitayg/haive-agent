@@ -104,6 +104,8 @@ enum Cmd {
     },
     /// check an approval request (the id a privileged action printed)
     Approval { id: String },
+    /// whether calls to a device go LAN-direct, and if not, why (each address, the error, a hint)
+    Lan { device: String },
     /// take back your own pending approval request (you changed your mind), so nobody has to deny it
     Withdraw {
         id: String,
@@ -271,6 +273,14 @@ async fn main() {
         Cmd::Approval { id } => match approval::check(&ctl, id, Wait::secs(cli.wait.unwrap_or(0)), &mut std::io::stderr()).await {
             Ok(Step::Stop { text, code }) => approval::stop(&text, code),
             Ok(Step::Run(_)) => Ok(()),
+            Err(e) => Err(e.into()),
+        },
+        Cmd::Lan { device } => match ctl.resolve(device).await {
+            Ok(t) => {
+                let c = ctl.lan_check(&t).await;
+                print!("{}", c.render(device));
+                if c.direct.is_some() { Ok(()) } else { std::process::exit(1) }
+            }
             Err(e) => Err(e.into()),
         },
         Cmd::Withdraw { id, reason } => match ctl.withdraw_approval(id, reason).await {

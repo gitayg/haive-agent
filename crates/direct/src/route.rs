@@ -36,6 +36,9 @@ struct Cached {
 #[derive(Default)]
 pub struct RouteCache {
     map: Mutex<HashMap<String, Cached>>,
+    /// Why the last probe or direct call of a device ended on the relay, for the
+    /// report a caller gives the person (`Controller::relay_reason`).
+    why: Mutex<HashMap<String, String>>,
 }
 
 impl RouteCache {
@@ -62,5 +65,23 @@ impl RouteCache {
     /// call for as long as the device is off the LAN.
     pub fn demote(&self, target: &str) {
         self.put(target, Route::Relay);
+    }
+
+    /// Pin the relay and remember why.
+    pub fn demote_because(&self, target: &str, why: String) {
+        self.demote(target);
+        self.set_why(target, Some(why));
+    }
+
+    pub fn set_why(&self, target: &str, why: Option<String>) {
+        let mut m = self.why.lock().unwrap();
+        match why {
+            Some(w) => m.insert(target.to_string(), w),
+            None => m.remove(target),
+        };
+    }
+
+    pub fn why(&self, target: &str) -> Option<String> {
+        self.why.lock().unwrap().get(target).cloned()
     }
 }

@@ -1077,6 +1077,12 @@ reads "Live · hub connected" (green, pulsing), "Reconnecting… hub last reache
 12 s without an answer) or "Not connected" (red, after a minute), and "Agent not responding" when
 the agent itself stops answering the page; beside it the device's time ticks with seconds, so a
 frozen screen is plain to see. While the monitor is up the hub is checked every 3 s.
+3.39.0: the controllers say why a device is not reached LAN-direct. `push_file` names its route and,
+when it took the hub, the reason ("LAN-direct not used (192.168.1.20:8765: no route to host)…").
+The new MCP tool `lan_check(device)` (and `itai lan <device>`) probes afresh and lists each LAN
+address the hub knows, the local address this computer would use to reach it, the error, and a
+hint: macOS Local Network permission for "no route to host", a VPN or zero-trust client, Wi-Fi
+client isolation or a firewall for timeouts. The probe now allows 0.8 s to connect and 3 s in all.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).

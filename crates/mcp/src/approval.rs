@@ -25,7 +25,7 @@ pub fn text(s: String) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(s)])
 }
 
-fn error(s: String) -> CallToolResult {
+pub fn error(s: String) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(s)])
 }
 

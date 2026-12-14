@@ -28,6 +28,7 @@ pub mod agents_cache;
 pub mod e2e;
 pub mod gov;
 pub mod hc1;
+pub mod lancheck;
 pub mod op;
 pub mod reply;
 pub mod route;
@@ -43,12 +44,12 @@ use route::{Route, RouteCache};
 /// TCP+TLS budget for reaching an agent on the LAN. A same-subnet handshake is a
 /// few milliseconds; anything slower is not the LAN path we are looking for, and
 /// waiting longer would just delay the relay fallback the caller actually needs.
-const DIRECT_CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
+const DIRECT_CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
 
 /// Whole-request budget for the reachability probe (see `probe`). Bounded
 /// separately from the connect timeout so a host that completes the handshake and
 /// then stalls cannot hold the caller either.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Makes aws-lc-rs the process-wide rustls provider, so every reqwest client offers the
 /// hybrid post-quantum group X25519MLKEM768 first (in a FIPS build, the FIPS provider:
@@ -383,9 +384,11 @@ impl Controller {
                     // 401/403 means the hub handed us a token this agent does not
                     // accept (rotated enrollment, or a different device answering
                     // on a recycled DHCP lease). Drop the route and relay instead.
-                    Ok(r) if r.status() == 401 || r.status() == 403 => self.routes.demote(target),
+                    Ok(r) if r.status() == 401 || r.status() == 403 => {
+                        self.routes.demote_because(target, format!("the agent refused a LAN-direct call (HTTP {})", r.status().as_u16()))
+                    }
                     Ok(r) => return Ok(r),
-                    Err(_) => self.routes.demote(target),
+                    Err(e) => self.routes.demote_because(target, format!("a LAN-direct call failed: {}", lancheck::describe(&e.without_url()).1)),
                 }
             }
         }
@@ -443,12 +446,25 @@ impl Controller {
         if let Some(r) = self.routes.get(target) {
             return r;
         }
-        let r = self.probe(target).await;
-        self.routes.put(target, r.clone());
-        r
+        self.probe(target).await.0
     }
 
-    /// Decide a device's transport by actually talking to it.
+    /// Probe `target` afresh (ignoring the cached route), cache the result, and say what
+    /// happened at each step and address.
+    pub async fn lan_check(&self, target: &str) -> lancheck::LanCheck {
+        self.probe(target).await.1
+    }
+
+    /// Why `target`'s calls take the hub, when the last probe or direct call said so.
+    /// None when it goes LAN-direct or was never probed.
+    pub async fn relay_reason(&self, target: &str) -> Option<String> {
+        match self.route(target).await {
+            Route::Direct { .. } => None,
+            Route::Relay => Some(self.routes.why(target).unwrap_or_else(|| "no LAN-direct route was found".into())),
+        }
+    }
+
+    /// Decide a device's transport by actually talking to it, and cache it.
     ///
     /// The probe is a real privileged request (`/file-status` with a job id that
     /// does not exist) rather than a bare TCP connect, because reachability alone
@@ -456,15 +472,37 @@ impl Controller {
     /// its certificate chains to the hub CA, and that it accepts our token — the
     /// three things the real op needs. It is a pure read with no side effect, and
     /// an unknown job is an ordinary 200 on the agent, so a successful status is
-    /// an unambiguous yes.
-    async fn probe(&self, target: &str) -> Route {
+    /// an unambiguous yes. Each step leaves a line in the `LanCheck`, and the first
+    /// failure is kept as the reason the route is the hub (`relay_reason`).
+    async fn probe(&self, target: &str) -> (Route, lancheck::LanCheck) {
+        let mut c = lancheck::LanCheck::default();
+        let r = self.probe_steps(target, &mut c).await;
+        if let Route::Direct { base, .. } = &r {
+            c.direct = Some(base.clone());
+            c.reason = None;
+            c.hint = None;
+        }
+        self.routes.put(target, r.clone());
+        self.routes.set_why(target, c.reason.clone());
+        (r, c)
+    }
+
+    async fn probe_steps(&self, target: &str, c: &mut lancheck::LanCheck) -> Route {
+        use lancheck::{describe, local_addr_for, same_24, Kind};
         let (ips, port, dtok) = match self.direct_info(target).await {
-            Some(v) => v,
-            None => return Route::Relay,
+            Ok(v) => v,
+            Err(e) => {
+                c.fail(e);
+                return Route::Relay;
+            }
         };
+        c.steps.push(format!("✓ the hub lists {} on port {port}", ips.join(", ")));
         let client = match self.ca_client().await {
-            Some(c) => c,
-            None => return Route::Relay,
+            Some(cl) => cl,
+            None => {
+                c.fail("could not load the hub's CA certificate, which the LAN connection is checked against");
+                return Route::Relay;
+            }
         };
         // `/file-status` is privileged, so the probe needs a capability like any
         // other direct call — one `download` grant covers the whole probe, since
@@ -472,42 +510,87 @@ impl Controller {
         // capability means no direct route: the agent would refuse each attempt.
         let (op, arg) = it_ai_cap::op_for("file-status", None).expect("file-status has a capability op");
         let cap = match self.mint_capability(target, op, &arg).await {
-            Ok(Some(c)) => c,
-            _ => return Route::Relay,
+            Ok(Some(cap)) => cap,
+            Ok(None) => {
+                c.fail("the hub granted no LAN-direct capability for this device (its policy keeps calls on the hub)");
+                return Route::Relay;
+            }
+            Err(e) => {
+                c.fail(format!("could not get a LAN-direct capability from the hub: {e}"));
+                return Route::Relay;
+            }
         };
+        let mut kinds = Vec::new();
+        let mut off_subnet = false;
+        let mut fails = Vec::new();
         for ip in ips {
             let base = format!("https://{ip}:{port}");
+            let from = local_addr_for(&ip, port);
+            let via = match from {
+                Some(a) if same_24(&a, &ip) => format!(" from {a}"),
+                Some(a) => {
+                    off_subnet = true;
+                    format!(" from {a}, another subnet")
+                }
+                None => " (this computer has no route to it)".into(),
+            };
             let url = format!("{base}/file-status?job=__probe__&dtok={}", urlencode(&dtok));
             let mut rb = client.get(url).timeout(PROBE_TIMEOUT).header(it_ai_cap::HEADER, &cap);
             if let Some(p) = &self.password {
                 rb = rb.basic_auth("admin", Some(p));
             }
-            if let Ok(r) = rb.send().await {
-                if r.status().is_success() {
+            let t = Instant::now();
+            let ms = || t.elapsed().as_millis();
+            match rb.send().await {
+                Ok(r) if r.status().is_success() => {
+                    c.steps.push(format!("✓ {ip}:{port}{via}: the agent answered in {} ms", ms()));
                     return Route::Direct { base, dtok };
+                }
+                Ok(r) => {
+                    kinds.push(Kind::Http);
+                    let w = format!("{ip}:{port}: the agent refused (HTTP {})", r.status().as_u16());
+                    c.steps.push(format!("✗ {w}{via}, {} ms", ms()));
+                    fails.push(w);
+                }
+                Err(e) => {
+                    let (k, d) = describe(&e.without_url());
+                    kinds.push(k);
+                    let w = format!("{ip}:{port}: {d}");
+                    c.steps.push(format!("✗ {w}{via}, {} ms", ms()));
+                    fails.push(w);
                 }
             }
         }
+        c.reason = Some(fails.join("; "));
+        c.hint = lancheck::hint(&kinds, off_subnet);
         Route::Relay
     }
 
     /// Ask the hub for a device's LAN IPs, its direct port, and its per-device
-    /// token. Returns None when the hub cannot say — which routes to the relay.
-    async fn direct_info(&self, target: &str) -> Option<(Vec<String>, u16, String)> {
+    /// token. An error (why the hub could not say) routes to the relay.
+    async fn direct_info(&self, target: &str) -> Result<(Vec<String>, u16, String), String> {
         let url = self.hub_url("direct", &format!("target={}", urlencode(target)));
-        let v: serde_json::Value = self.client.get(url).send().await.ok()?.json().await.ok()?;
+        let r = self.client.get(url).send().await.map_err(|e| format!("could not ask the hub for the device's LAN addresses: {}", e.without_url()))?;
+        if !r.status().is_success() {
+            return Err(format!("the hub refused to give LAN-direct details (HTTP {})", r.status().as_u16()));
+        }
+        let v: serde_json::Value = r.json().await.map_err(|e| format!("the hub's LAN-direct answer was unreadable: {e}"))?;
         let ips: Vec<String> = v
-            .get("ips")?
-            .as_array()?
-            .iter()
-            .filter_map(|x| x.as_str().map(String::from))
-            .collect();
+            .get("ips")
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default();
         if ips.is_empty() {
-            return None;
+            return Err("the hub knows no LAN IPv4 address for this device".into());
         }
         let port = v.get("port").and_then(|p| p.as_u64()).unwrap_or(8765) as u16;
-        let token = v.get("token")?.as_str()?.to_string();
-        Some((ips, port, token))
+        let token = v
+            .get("token")
+            .and_then(|t| t.as_str())
+            .filter(|t| !t.is_empty())
+            .ok_or("the hub has no LAN-direct token for this device")?
+            .to_string();
+        Ok((ips, port, token))
     }
 
     /// A client that trusts the hub CA, built once from `/m/ca`. Separate from
@@ -587,13 +670,15 @@ impl Controller {
         let c = self.ca_client().await.ok_or("the hub CA is unavailable")?;
         match self.send_direct(c, &base, &dtok, &op, &cap).await {
             Ok(r) if r.status() == 401 || r.status() == 403 => {
-                self.routes.demote(target);
-                Err(format!("the agent refused the LAN-direct call (HTTP {})", r.status().as_u16()))
+                let w = format!("the agent refused the LAN-direct call (HTTP {})", r.status().as_u16());
+                self.routes.demote_because(target, w.clone());
+                Err(w)
             }
             Ok(r) => Ok(r),
             Err(e) => {
-                self.routes.demote(target);
-                Err(e.without_url().to_string())
+                let w = lancheck::describe(&e.without_url()).1;
+                self.routes.demote_because(target, format!("a LAN-direct call failed: {w}"));
+                Err(w)
             }
         }
     }
@@ -602,6 +687,7 @@ impl Controller {
     #[cfg(any(test, feature = "test-hub"))]
     pub fn pin_direct(&self, target: &str, base: &str, dtok: &str) {
         let _ = self.ca_client.set(reqwest::Client::new());
+        self.routes.set_why(target, None);
         self.routes.put(target, Route::Direct { base: base.to_string(), dtok: dtok.to_string() });
     }
 
