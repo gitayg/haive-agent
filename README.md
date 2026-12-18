@@ -1094,6 +1094,14 @@ it takes hub A's link, `/m/s/<id>/<name>`, with the secret in a header; hub A st
 the device in 8 MiB ranges (`/download?offset=&len=`). Either way the file is kept only if its
 sha256 matches, and the result says which way it came. `list_shares` / `itai shares` and
 `revoke_share` / `itai unshare <id>` manage them. Also `itai monitor <device> on|off`.
+3.41.0: `net_check(device)` (`itai net <device>`, hub 3.63.0) says whether a device itself is on the
+internet, and if not, where it stops. The agent's new `GET /net-check` runs every check from the
+device at once, in about 4 s: default gateway and whether it answers ping, TCP to 1.1.1.1 and 8.8.8.8
+(no DNS), DNS for www.google.com and github.com, HTTPS to a captive-portal probe (expects 204) and to
+Cloudflare's trace (public IP and country), proxy settings (environment, and the system's on macOS and
+Windows, passwords removed) and VPN/tunnel interfaces that are up. A one-line verdict names the stop:
+captive portal, TLS inspection (an untrusted certificate issuer), DNS not working, outbound blocked,
+no internet beyond the LAN, or offline. Read-only; `itai net` exits 1 when the device is not online.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).

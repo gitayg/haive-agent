@@ -13,6 +13,7 @@ use crate::capture::Grabber;
 use crate::input::Ev;
 
 mod fsread;
+mod netcheck;
 mod lanbind;
 #[cfg(test)]
 mod standalone_tests;
@@ -532,6 +533,7 @@ fn privileged_path(path: &str) -> bool {
             | "/list"
             | "/stat"
             | "/hash"
+            | "/net-check"
             | "/upload"
             | "/fetch-file"
             | "/file-status"
@@ -788,6 +790,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Get, "/list") => fsread::list_ep(&url, cfg),
         (Method::Get, "/stat") => fsread::stat_ep(&url, cfg),
         (Method::Get, "/hash") => fsread::hash_ep(&url, cfg),
+        (Method::Get, "/net-check") => netcheck::net_check_ep(),
         (Method::Post, "/upload") => upload_ep(&mut req, cfg),
         (Method::Post, "/fetch-file") => fetch_file_ep(&mut req, cfg),
         (Method::Get, "/file-status") => file_status_ep(&url),

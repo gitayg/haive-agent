@@ -29,6 +29,7 @@ pub mod e2e;
 pub mod gov;
 pub mod hc1;
 pub mod lancheck;
+pub mod netcheck;
 pub mod op;
 pub mod reply;
 pub mod route;

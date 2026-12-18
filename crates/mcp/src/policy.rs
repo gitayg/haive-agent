@@ -52,6 +52,7 @@ pub const TOOLS: &[(&str, &str, Tier)] = &[
     ("job_list", "logs", Tier::Read),
     ("list_dir", "download", Tier::Read),
     ("file_info", "download", Tier::Read),
+    ("net_check", "inventory", Tier::Read),
     ("file_hash", "download", Tier::Read),
     ("upload_file", "upload", Tier::Change),
     ("push_file", "upload", Tier::Change),

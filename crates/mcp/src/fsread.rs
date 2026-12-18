@@ -25,6 +25,12 @@ pub struct ListDirArgs {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+pub struct NetArgs {
+    /// device name, as list_devices shows it
+    device: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 pub struct FileArgs {
     device: String,
     /// full path on the device, e.g. C:\Program Files\GitHub CLI\gh.exe or /etc/hosts
@@ -157,6 +163,12 @@ impl Srv {
     #[tool(description = "Details of one path on the device: whether it exists, file/dir/symlink, size, modified time (UTC) and read-only flag. Reads the device's filesystem without a shell and without an approval; prefer it over run_command (test-path, stat, dir) for checking that a path exists and for sizes and dates. Works the same on Windows, macOS and Linux. Needs hub 3.31.0 and agent 3.17.0.")]
     async fn file_info(&self, Parameters(a): Parameters<FileArgs>) -> Result<CallToolResult, ErrorData> {
         self.fs_read("stat", "file_info", &a.device, Some(&a.path), &fmt_info).await
+    }
+
+    #[tool(description = "Check whether the device itself is on the internet, and if not, where it stops. Runs from the device in about 4 s: its default gateway (and whether it answers ping), TCP to 1.1.1.1 and 8.8.8.8 (no DNS needed), DNS for www.google.com and github.com, HTTPS to a captive-portal probe and to Cloudflare (which also gives the public IP and country), proxy settings (passwords removed), and VPN or tunnel interfaces that are up, including whether the default route goes through one. Gives a one-line verdict: online, captive portal, DNS not working, outbound blocked, no internet beyond the LAN, or offline. Read-only, no approval. Needs agent 3.41.0. For whether this computer reaches the device LAN-direct, use lan_check instead.")]
+    async fn net_check(&self, Parameters(a): Parameters<NetArgs>) -> Result<CallToolResult, ErrorData> {
+        let name = a.device.clone();
+        self.fs_read("net-check", "net_check", &a.device, None, &move |v: &Value| it_ai_direct::netcheck::net_text(&name, v)).await
     }
 
     #[tool(description = "The sha256 of a file on the device, computed by the agent: `<sha256>  <path> (<size> bytes)`. Reads the device's filesystem without a shell and without an approval; prefer it over run_command (get-filehash, sha256sum, shasum) for hashes. Works the same on Windows, macOS and Linux. Needs hub 3.31.0 and agent 3.17.0.")]

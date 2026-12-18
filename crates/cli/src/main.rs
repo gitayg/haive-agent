@@ -137,6 +137,8 @@ enum Cmd {
     Unshare { id: String },
     /// whether calls to a device go LAN-direct, and if not, why (each address, the error, a hint)
     Lan { device: String },
+    /// whether a device itself is on the internet, and if not, where it stops (gateway, DNS, TCP, HTTPS, proxy, VPN)
+    Net { device: String },
     /// take back your own pending approval request (you changed your mind), so nobody has to deny it
     Withdraw {
         id: String,
@@ -276,6 +278,15 @@ async fn cmd_shares(ctl: &Controller, revoke: Option<&str>) -> R {
         Some(id) => println!("share {id} revoked"),
     }
     Ok(())
+}
+
+async fn cmd_net(ctl: &Controller, device: &str) -> R {
+    let t = ctl.resolve(device).await?;
+    let resp = ctl.client().get(ctl.hub_url("net-check", &format!("target={}", it_ai_direct::op::urlencode(&t)))).send().await?;
+    let status = resp.status().as_u16();
+    let v: serde_json::Value = resp.json().await.unwrap_or_else(|_| serde_json::json!({"ok": false, "error": format!("the hub answered HTTP {status} (net-check needs hub 3.63.0 and agent 3.41.0)")}));
+    println!("{}", it_ai_direct::netcheck::net_text(device, &v));
+    if v["online"] == true { Ok(()) } else { std::process::exit(1) }
 }
 
 /// Send a hub request, settle an approval, and hand back the JSON when it says ok.
@@ -419,6 +430,7 @@ async fn main() {
             }
             Err(e) => Err(e.into()),
         },
+        Cmd::Net { device } => cmd_net(&ctl, device).await,
         Cmd::Withdraw { id, reason } => match ctl.withdraw_approval(id, reason).await {
             Ok(v) => {
                 println!("{}", reply::withdrawn_text(v["id"].as_str().unwrap_or(id), v["approver"].as_str().unwrap_or("")));
