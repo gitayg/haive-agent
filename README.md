@@ -1102,6 +1102,12 @@ Cloudflare's trace (public IP and country), proxy settings (environment, and the
 Windows, passwords removed) and VPN/tunnel interfaces that are up. A one-line verdict names the stop:
 captive portal, TLS inspection (an untrusted certificate issuer), DNS not working, outbound blocked,
 no internet beyond the LAN, or offline. Read-only; `itai net` exits 1 when the device is not online.
+3.42.0: clipboard and files in the live view (hub 3.65.0). `GET /clipboard` reads the desktop's
+clipboard (text, or the files copied in Explorer / Finder / a file manager), `POST /clipboard` writes
+text or a file list, and `POST /clipboard/file?name=` saves a file in the signed-in user's Downloads
+(never overwriting: `name (2).ext`) and puts it on the clipboard, ready to paste into a folder or a
+chat. A Windows service hands the clipboard to its SYSTEM helper in the console session. The hello's
+`screen` capability gains `"clipboard": true`. Details: [docs/SCREEN-PROTOCOL.md](docs/SCREEN-PROTOCOL.md).
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).

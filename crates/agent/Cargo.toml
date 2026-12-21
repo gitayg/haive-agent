@@ -29,6 +29,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 # server that lacks libxdo3. x11rb needs no shared lib at load time; input
 # still works over $DISPLAY, and Enigo::new() degrades gracefully when headless.
 enigo = { version = "0.2", default-features = false, features = ["x11rb"] }
+arboard = { version = "3.6", default-features = false }
 rcgen = "0.13"
 mdns-sd = "0.11"
 serde = { version = "1", features = ["derive"] }

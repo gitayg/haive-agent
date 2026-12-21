@@ -7,6 +7,7 @@ mod analysis;
 mod appbundle;
 mod asset;
 mod capture;
+mod clipboard;
 mod cursor;
 mod config;
 mod discovery;

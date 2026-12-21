@@ -237,6 +237,39 @@ pub fn forward_input(body: &str) -> bool {
     matches!(client::call("POST", "/input", body.as_bytes(), Duration::from_secs(3)), Ok((204, _, _)))
 }
 
+/// A clipboard read or write, done by the SYSTEM helper in the console session (a
+/// session-0 service has no clipboard of its own).
+pub fn forward_clipboard(method: &str, body: &[u8]) -> (u16, serde_json::Value) {
+    match client::call(method, "/clipboard", body, Duration::from_secs(8)) {
+        Ok((st, _, b)) => (st, serde_json::from_slice(&b).unwrap_or_else(|_| serde_json::json!({"ok": false, "error": String::from_utf8_lossy(&b)}))),
+        Err(e) => (503, serde_json::json!({"ok": false, "error": format!("the desktop helper is unavailable: {e}")})),
+    }
+}
+
+/// The profile folder of the user signed in at the console (C:\Users\<name>).
+pub fn console_profile() -> Result<std::path::PathBuf, String> {
+    use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
+    unsafe {
+        let session = WTSGetActiveConsoleSessionId();
+        if session == u32::MAX {
+            return Err("no active console session".into());
+        }
+        let mut token: HANDLE = std::ptr::null_mut();
+        if WTSQueryUserToken(session, &mut token) == 0 || token.is_null() || token == INVALID_HANDLE_VALUE {
+            return Err(format!("nobody is signed in at the console [err {}]", GetLastError()));
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = GetUserProfileDirectoryW(token, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(token);
+        if !ok {
+            return Err(format!("could not find the console user's profile [err {}]", GetLastError()));
+        }
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Ok(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n])))
+    }
+}
+
 /// `--screen-helper <SPEC>`: run as the SYSTEM helper inside the console session.
 pub fn run_screen_helper(spec: &str) -> ! {
     helper::run(spec)

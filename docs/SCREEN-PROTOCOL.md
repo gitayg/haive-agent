@@ -115,6 +115,25 @@ Windows only. Asks Windows to generate the secure attention sequence through
 `204` on success, `409` with the reason when it can't (not a service, policy
 disabled, not Windows).
 
+## Clipboard and files (agent 3.42.0)
+
+- `GET /clipboard` → `{"ok": true, "text"?: "...", "truncated"?: true, "files": [{"path", "name", "size", "dir"}]}`.
+  Text is capped at 1 MiB, the file list at 64 entries.
+- `POST /clipboard` with `{"text": "..."}` or `{"files": ["/absolute/path", ...]}` replaces the
+  clipboard. Every file must exist.
+- `POST /clipboard/file?name=<file name>` with the file's bytes (100 MiB max) saves it in the
+  signed-in user's `Downloads` under a name that takes nothing already there (`a (2).txt`), then
+  puts it on the clipboard. Answers `{"ok": true, "saved", "size", "clipboard": bool, "clipboard_error"?}`:
+  the file is kept even when the clipboard can't take it.
+
+All three are privileged paths (a relay-enrolled agent wants its token even on loopback). A
+Windows service has no clipboard in session 0: it writes the file into the console user's
+profile itself and hands the clipboard read or write to the SYSTEM helper in the console
+session, the same one that injects input. On Linux the agent needs the desktop's `DISPLAY`
+(or a Wayland session); a desktop-less device answers `503` with the reason. One thread keeps
+the clipboard handle for the agent's lifetime, because on X11 the content lives only as long
+as its owner.
+
 ## Adaptive quality
 
 The viewer owns the control loop: it measures round-trip time and bytes per
@@ -123,5 +142,5 @@ agent only honours the clamped values.
 
 ## Capabilities
 
-The agent's hello `info` carries `"screen": {"proto": 1, "codecs": ["tiles", "h264"?], "sas": bool}`
+The agent's hello `info` carries `"screen": {"proto": 1, "codecs": ["tiles", "h264"?], "sas": bool, "clipboard": bool}`
 so the hub can decide whether to use `/screen` at all and which codec to ask for.

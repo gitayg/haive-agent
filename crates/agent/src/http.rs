@@ -525,6 +525,8 @@ fn privileged_path(path: &str) -> bool {
             | "/stream"
             | "/camstream"
             | "/input"
+            | "/clipboard"
+            | "/clipboard/file"
             | "/wol"
             | "/update"
             | "/dissolve"
@@ -792,6 +794,31 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Get, "/hash") => fsread::hash_ep(&url, cfg),
         (Method::Get, "/net-check") => netcheck::net_check_ep(),
         (Method::Post, "/upload") => upload_ep(&mut req, cfg),
+        (Method::Get, "/clipboard") => {
+            let (st, v) = crate::clipboard::get_ep();
+            json_resp(&v, st)
+        }
+        (Method::Post, "/clipboard") => {
+            let mut b = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut std::io::Read::take(req.as_reader(), (crate::clipboard::MAX_TEXT * 2) as u64), &mut b);
+            let (st, v) = crate::clipboard::set_ep(&b);
+            json_resp(&v, st)
+        }
+        (Method::Post, "/clipboard/file") => {
+            let declared = req.body_length();
+            if declared.is_some_and(|n| n > crate::clipboard::MAX_FILE) {
+                json_resp(&serde_json::json!({"ok": false, "error": "file too large for the live view: use the Files browser"}), 413)
+            } else {
+                let lim = std::io::Read::take(req.as_reader(), crate::clipboard::MAX_FILE as u64 + 1);
+                match read_declared(lim, declared) {
+                    Ok(b) => {
+                        let (st, v) = crate::clipboard::file_ep(&percent_decode(&query_val(&url, "name").unwrap_or_default()), &b);
+                        json_resp(&v, st)
+                    }
+                    Err(e) => json_resp(&serde_json::json!({"ok": false, "error": e}), 400),
+                }
+            }
+        }
         (Method::Post, "/fetch-file") => fetch_file_ep(&mut req, cfg),
         (Method::Get, "/file-status") => file_status_ep(&url),
         (Method::Post, "/xfer-start") => xfer_start_ep(&mut req, cfg),

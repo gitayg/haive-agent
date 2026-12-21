@@ -147,6 +147,10 @@ fn handle(mut rq: Request, ctx: &Ctx) {
             }
             None => (400, "text/plain", Vec::new()),
         },
+        ("GET", "/clipboard") | ("POST", "/clipboard") => {
+            let (st, v) = crate::clipboard::local(if method == "POST" { Some(&body[..]) } else { None });
+            (st, "application/json", v.to_string().into_bytes())
+        }
         _ => (404, "text/plain", Vec::new()),
     };
     let resp = Response::from_data(data)

@@ -63,6 +63,7 @@ pub fn capabilities() -> serde_json::Value {
         "proto": 1,
         "codecs": codecs,
         "sas": crate::securedesk::sas_available(),
+        "clipboard": true,
         "headless_build": !cfg!(feature = "screen"),
     })
 }
