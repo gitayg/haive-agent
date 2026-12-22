@@ -60,6 +60,8 @@ pub const TOOLS: &[(&str, &str, Tier)] = &[
     ("click", "input", Tier::Change),
     ("type_text", "input", Tier::Change),
     ("press_key", "input", Tier::Change),
+    ("clipboard_read", "input", Tier::Change),
+    ("clipboard_write", "input", Tier::Change),
     ("message_user", "device_action", Tier::Change),
     ("monitor", "monitor", Tier::Change),
     ("monitor_note", "monitor_note", Tier::Read),

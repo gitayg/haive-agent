@@ -1108,6 +1108,10 @@ text or a file list, and `POST /clipboard/file?name=` saves a file in the signed
 (never overwriting: `name (2).ext`) and puts it on the clipboard, ready to paste into a folder or a
 chat. A Windows service hands the clipboard to its SYSTEM helper in the console session. The hello's
 `screen` capability gains `"clipboard": true`. Details: [docs/SCREEN-PROTOCOL.md](docs/SCREEN-PROTOCOL.md).
+3.43.0: MCP tools `clipboard_read(device)` and `clipboard_write(device, text | files, paste)` (hub
+3.66.0, agent 3.42.0). `paste` presses the paste keystroke in the focused window afterwards: faster and
+safer than `type_text` for long, multi-line or non-ASCII text. Both are `input` tier, the read too,
+since a clipboard often holds a password. No change to the agent itself.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
