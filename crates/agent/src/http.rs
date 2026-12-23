@@ -530,6 +530,7 @@ fn privileged_path(path: &str) -> bool {
             | "/wol"
             | "/update"
             | "/dissolve"
+            | "/move"
             | "/persist"
             | "/download"
             | "/list"
@@ -787,6 +788,12 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         }
         (Method::Post, "/update") => update_ep(&mut req),
         (Method::Post, "/dissolve") => dissolve_ep(),
+        (Method::Post, "/move") => {
+            let mut b = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 16 * 1024), &mut b);
+            let (v, st) = crate::hubmove::move_ep(&b);
+            json_resp(&v, st)
+        }
         (Method::Post, "/persist") => persist_ep(),
         (Method::Get, "/download") => download_ep(&url, cfg),
         (Method::Get, "/list") => fsread::list_ep(&url, cfg),
@@ -1018,6 +1025,22 @@ pub(crate) fn apply_update(slot: crate::updatelock::UpdateSlot, bytes: &[u8]) ->
     if !crate::selfheal::ensure_installed(&exe, bytes, replaced) {
         return false;
     }
+    restart_exe(slot, &exe)
+}
+
+/// Restart this agent as it is (`hubmove`): the same handover as after an update. True when
+/// the replacement has launched and this process should exit.
+pub(crate) fn restart_agent(slot: crate::updatelock::UpdateSlot) -> bool {
+    match std::env::current_exe() {
+        Ok(exe) => restart_exe(slot, &exe),
+        Err(e) => {
+            eprintln!("restart: current_exe failed: {e}");
+            false
+        }
+    }
+}
+
+fn restart_exe(slot: crate::updatelock::UpdateSlot, exe: &std::path::Path) -> bool {
     // Same args, except a relay token moves from argv to HIVE_RELAY_TOKEN so the
     // restarted agent doesn't carry it on its command line.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1025,16 +1048,16 @@ pub(crate) fn apply_update(slot: crate::updatelock::UpdateSlot, bytes: &[u8]) ->
     {
         // exec() replaces the process on success and never returns; if it returns,
         // it failed — fall through and spawn a fresh process instead.
-        let e = crate::instance::exec(crate::relaycred::restart_command(&exe, args.clone()));
+        let e = crate::instance::exec(crate::relaycred::restart_command(exe, args.clone()));
         eprintln!("update: exec failed ({e}); spawning a replacement instead");
     }
     // Report whether the replacement actually launched. Callers must NOT exit the
     // still-running process when this is false — a failed relaunch with no
     // supervisor would otherwise leave the device dead.
     #[cfg(windows)]
-    let mut c = update_restart_command(&exe, args, &crate::log_path());
+    let mut c = update_restart_command(exe, args, &crate::log_path());
     #[cfg(not(windows))]
-    let mut c = crate::relaycred::restart_command(&exe, args);
+    let mut c = crate::relaycred::restart_command(exe, args);
     match c.spawn() {
         Ok(_) => {
             slot.hold_until_exit();

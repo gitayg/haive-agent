@@ -19,7 +19,7 @@ use base64::Engine;
 use crate::relay_redirect::{self, Body, Rule};
 use crate::relaycred::{auth_query, urlencode, RelayCred};
 
-fn hello_payload(relay_id: &str, name: &str, sysinfo: &serde_json::Value) -> Vec<u8> {
+pub(crate) fn hello_payload(relay_id: &str, name: &str, sysinfo: &serde_json::Value) -> Vec<u8> {
     let mut d = sysinfo.clone();
     if let Some(o) = d.as_object_mut() {
         o.insert("relay_id".into(), serde_json::json!(relay_id));
@@ -29,6 +29,9 @@ fn hello_payload(relay_id: &str, name: &str, sysinfo: &serde_json::Value) -> Vec
         // enforces that policy itself.
         o.insert("gov_version".into(), serde_json::json!(crate::gov::version()));
         o.insert("gov_strict".into(), serde_json::json!(crate::gov::strict()));
+        if let Some(m) = crate::hubmove::report() {
+            o.insert("hub_move".into(), m);
+        }
         if let Some(m) = crate::live_metrics().as_object() {
             for (k, v) in m {
                 o.insert(k.clone(), v.clone());
@@ -131,6 +134,7 @@ pub fn relay_loop(name: String, sysinfo: serde_json::Value, cred: Arc<RelayCred>
         match relay_redirect::get(&cred, &poll_url(&cred.base(), &relay_id, &cred.token()), Some(Duration::from_secs(35))) {
             Ok(resp) => {
                 crate::monitor::hub_contact();
+                crate::hubmove::hub_answered();
                 if resp.status() == 204 {
                     continue;
                 }

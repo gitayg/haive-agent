@@ -1142,6 +1142,11 @@ pub fn apply_ep(body: &str) -> (Value, u16) {
     }
 }
 
+/// Whether a hub set an exit up here.
+pub fn is_set_up() -> bool {
+    dir().join("desired.json").exists()
+}
+
 pub fn disable_ep() -> (Value, u16) {
     let _op = op();
     shim_stop();

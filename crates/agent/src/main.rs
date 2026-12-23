@@ -17,6 +17,7 @@ mod entryclean;
 mod entrytoken;
 mod h264;
 mod http;
+mod hubmove;
 #[cfg(unix)]
 mod instance;
 mod input;
@@ -523,7 +524,12 @@ fn main() {
         SELF_RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
         std::env::remove_var(relaycred::ENV_RESTART);
     }
-    let args = Args::parse();
+    let mut args = Args::parse();
+    // A device moved to another hub from its dashboard still has the first hub in its
+    // autostart entry (`hubmove`).
+    if !args.uninstall && args.capture_once.is_none() && args.screen_helper.is_none() && args.h264_selftest.is_none() {
+        hubmove::apply(&mut args.relay, &mut args.relay_token, SELF_RESTART.load(std::sync::atomic::Ordering::Relaxed));
+    }
     // A launchd-started agent logs into agent.log through launchd's own handle and
     // never goes through `log_file`, so trim it here too.
     logfile::cap(&log_path());
@@ -828,6 +834,7 @@ fn main() {
         // VPN exit: names itself to the hub's UDP relay by this id, and brings a
         // previously enabled exit back after a reboot.
         vpn::start(rid.clone());
+        hubmove::start(Arc::clone(&cred), nm.clone(), si.clone(), ed);
         std::thread::spawn(move || relay::relay_loop(nm, si, cred));
     }
 

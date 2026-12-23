@@ -67,6 +67,19 @@ pub fn add(v: serde_json::Value) {
     save(&s);
 }
 
+/// This device moved to another hub (`hubmove`): the old one's schedules stop, and are kept
+/// beside the file for whoever wants to set them up again. Returns how many there were.
+pub fn clear_for_move() -> usize {
+    let mut s = store().lock().unwrap();
+    let n = s.len();
+    if n > 0 {
+        let _ = std::fs::write(path().with_file_name("schedules.moved.json"), serde_json::to_string_pretty(&*s).unwrap_or_default());
+        s.clear();
+        save(&s);
+    }
+    n
+}
+
 pub fn del(id: &str) {
     let mut s = store().lock().unwrap();
     s.retain(|x| x.get("id").and_then(|y| y.as_str()) != Some(id));

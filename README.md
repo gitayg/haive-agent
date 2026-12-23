@@ -1112,6 +1112,15 @@ chat. A Windows service hands the clipboard to its SYSTEM helper in the console 
 3.66.0, agent 3.42.0). `paste` presses the paste keystroke in the focused window afterwards: faster and
 safer than `type_text` for long, multi-line or non-ASCII text. Both are `input` tier, the read too,
 since a clipboard often holds a password. No change to the agent itself.
+3.44.0: move to another hub (hub 3.67.0). `POST /move {hub, token}` (relay only; refused under strict
+governance) checks the new hub from the device first: it is an IT-AI hub serving agent 3.44.0 or
+later, not the current one under another name, it takes the enrollment token, and it accepts the
+credential it issues. Nothing changes until all of that holds. The agent then restarts on the new hub.
+Its first answered poll makes the move final: the old hub's schedules and VPN exit are dropped
+(schedules are kept in `~/.it-ai/schedules.moved.json`) and the old hub is told to remove the device.
+With no answer in 5 minutes, or after 5 starts, the agent goes back to the old hub with its old
+credential and reports why. The autostart entry keeps its first `--relay`: `~/.it-ai/hub-move.json`
+(0600) says which hub that address stands for. Running an install command with a token overrides it.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).

@@ -25,6 +25,21 @@ pub fn start(cred: &RelayCred) {
     start_with(cred, Mode::from_env(), Pins::from_env(cred.file().parent().map(|d| d.to_path_buf())))
 }
 
+/// The channel for a hub other than the one this agent runs on (`hubmove`). Keep the
+/// forwarder for as long as `cred` is used. Err: the hub's key is not the pinned one.
+pub(crate) fn open(cred: &RelayCred) -> Result<Option<Forwarder>, String> {
+    let pins = Pins::from_env(cred.file().parent().map(|d| d.to_path_buf()));
+    let hub = cred.base();
+    let pinned = pins.get(&hub).is_some();
+    match front(Client::new(&hub, "agent", pins, None), Mode::from_env(), pinned, &|m: String| println!("   {m}"))? {
+        Front::Plain => Ok(None),
+        Front::Channel(f) => {
+            cred.moved_to(f.url().to_string());
+            Ok(Some(f))
+        }
+    }
+}
+
 pub(crate) fn start_with(cred: &RelayCred, mode: Mode, pins: Pins) {
     let hub = cred.base();
     let pinned = pins.get(&hub).is_some();
