@@ -219,6 +219,17 @@ impl Controller {
         self.e2e.trust(relay_id, info.e2e_key.as_deref(), info.e2e_binding.as_deref(), hub_key.as_deref())
     }
 
+    /// `target`'s end-to-end channel, for `call_sealed`.
+    pub async fn sealed_device(&self, target: &str) -> Result<e2e::Device, String> {
+        self.e2e_device(target).await?.ok_or_else(|| format!("{target} has no end-to-end channel (agent 3.28.0+ on a hub 3.47.0+, and HIVE_E2E not off)"))
+    }
+
+    /// `op` end to end and no other way, with no capability: for what the device authorizes
+    /// itself, by a secret in the sealed request (`/socks/up` and `/socks/down`).
+    pub async fn call_sealed(&self, target: &str, dev: &e2e::Device, op: &Op) -> Result<reqwest::Response, e2e::Failed> {
+        self.e2e.call(self, target, dev, op, "", None).await
+    }
+
     /// The name a device's monitor screen shows for this controller's direct calls.
     pub fn with_actor(mut self, actor: impl Into<String>) -> Self {
         self.actor = actor.into().chars().filter(|c| !c.is_control()).take(80).collect();

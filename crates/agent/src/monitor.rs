@@ -549,6 +549,7 @@ pub fn describe(method: &str, path: &str, query: &str, body: &str) -> Option<(&'
             ("file", format!("is sending a file{}", opt(&bs(&v, "dest"), " to ")), none)
         }
         ("POST", "/jobs/stop") => ("job", "stopped a background job".into(), none),
+        ("POST", "/socks/open") => ("shell", "opened a network proxy through this device (itai socks)".into(), none),
         ("POST", "/shell/open") => ("shell", "opened an interactive shell".into(), none),
         ("POST", "/shell/input") => ("shell", "is typing in the interactive shell".into(), Duration::from_secs(20)),
         ("POST", "/shell/close") => ("shell", "closed the interactive shell".into(), none),

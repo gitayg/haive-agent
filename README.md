@@ -1122,6 +1122,20 @@ With no answer in 5 minutes, or after 5 starts, the agent goes back to the old h
 credential and reports why. The autostart entry keeps its first `--relay`: `~/.it-ai/hub-move.json`
 (0600) says which hub that address stands for. Running an install command with a token overrides it.
 
+3.45.0: browse through a device (hub 3.68.0). `itai socks <device> [--port 1080] [--minutes 480]` serves a
+SOCKS5 proxy on 127.0.0.1 of the computer it runs on; its connections, and its name lookups, come out of
+the device's network. Nothing to install (one file) and no router port to open. The hub authorizes it once
+(action `socks`, privileged: approved in the dashboard) for the SHA-256 of a secret `itai` makes, and the
+traffic then goes end to end (E2E1), so the hub sees only how much and when. It never falls back to the
+plain relay. TCP only (no UDP, so no QUIC). The device's own loopback and link-local addresses, cloud
+metadata included, are refused; the rest of its LAN is reachable. It ends on Ctrl-C, at its time limit, when
+the token is revoked, when the device restarts, or 2 minutes after `itai` disappears. Refused where
+commands are off (`SCREEN_EXEC=0`) and under strict governance. For everyday or phone use, the VPN exit is
+faster.
+
+    itai socks orin
+    curl --socks5-hostname 127.0.0.1:1080 https://ifconfig.me
+
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
 

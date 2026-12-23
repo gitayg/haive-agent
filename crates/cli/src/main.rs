@@ -16,6 +16,7 @@ mod approval;
 mod gov;
 mod jobs;
 mod shell;
+mod socks;
 mod viewer;
 
 use approval::Step;
@@ -70,6 +71,17 @@ enum Cmd {
     /// an interactive shell on a device, end to end (never through the hub relay);
     /// Ctrl-] ends it
     Shell { device: String },
+    /// browse through a device: a SOCKS5 proxy on this computer whose connections come out of the
+    /// device's network, end to end encrypted through the hub (nothing to install or open there)
+    Socks {
+        device: String,
+        /// local port to listen on (127.0.0.1 only)
+        #[arg(long, default_value_t = 1080)]
+        port: u16,
+        /// how long the device serves it, 5 to 720
+        #[arg(long, default_value_t = 480)]
+        minutes: u64,
+    },
     /// watch a device's screen, end to end (never through the hub relay), in a local page
     Screen {
         device: String,
@@ -447,6 +459,11 @@ async fn main() {
         },
         Cmd::Shell { device } => match ctl.resolve(device).await {
             Ok(t) => shell::run(&ctl, &t, o).await,
+            Err(e) => Err(e.into()),
+        },
+        Cmd::Socks { device, port, minutes } => match ctl.resolve(device).await {
+            // Someone has to approve it, usually the person who just typed this.
+            Ok(t) => socks::run(&ctl, &t, device, *port, *minutes, Opts { wait: Wait::secs(cli.wait.unwrap_or(300)), ..o }).await,
             Err(e) => Err(e.into()),
         },
         Cmd::Screen { device, view } => match ctl.resolve(device).await {

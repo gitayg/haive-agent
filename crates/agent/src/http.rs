@@ -530,6 +530,10 @@ fn privileged_path(path: &str) -> bool {
             | "/wol"
             | "/update"
             | "/dissolve"
+            | "/socks/open"
+            | "/socks/up"
+            | "/socks/down"
+            | "/socks/close"
             | "/move"
             | "/persist"
             | "/download"
@@ -579,6 +583,23 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
     // not this hub's controller). Nothing else is reachable that way.
     if method == Method::Get && path == "/share" {
         share_ep(req, &url, cfg);
+        return;
+    }
+    // A proxy's traffic (socks.rs): only end to end, and its secret, which the hub never had, is
+    // the authorization. Under strict governance the gate before this one has already refused it.
+    if matches!(path.as_str(), "/socks/up" | "/socks/down" | "/socks/close") {
+        if !e2e_inner {
+            let _ = req.respond(Response::from_string(format!("{path} is served only end to end")).with_status_code(403));
+            return;
+        }
+        let q = |k: &str| query_val(&url, k).unwrap_or_default();
+        let n = |k: &str| q(k).parse().unwrap_or(0);
+        let (st, b) = crate::socks::call(&path, &q("k"), n("seq"), n("ack"), || {
+            let mut b = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut std::io::Read::take(req.as_reader(), 4 << 20), &mut b);
+            b
+        });
+        let _ = req.respond(Response::from_data(b).with_status_code(st));
         return;
     }
     let local_exempt = is_local && (cfg.direct_token.is_empty() || !privileged_path(&path));
@@ -771,6 +792,17 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
             json_resp(&serde_json::json!({"ok": true}), 200)
         }
         (Method::Get, "/schedule/list") => json_resp(&crate::schedule::list(), 200),
+        (Method::Post, "/socks/open") => {
+            let q = |k: &str| query_val(&url, k).unwrap_or_default();
+            if !cfg.exec_enabled {
+                json_resp(&serde_json::json!({"ok": false, "error": "this device does not allow commands or proxies (SCREEN_EXEC=0)"}), 403)
+            } else {
+                match crate::socks::open(&q("key"), q("minutes").parse().unwrap_or(480)) {
+                    Ok(()) => json_resp(&serde_json::json!({"ok": true}), 200),
+                    Err((st, e)) => json_resp(&serde_json::json!({"ok": false, "error": e}), st),
+                }
+            }
+        }
         (Method::Post, "/shell/open") => shell_open_ep(cfg),
         (Method::Post, "/shell/rtc") => shell_rtc_ep(&mut req, &url, cfg),
         (Method::Get, "/shell/read") => shell_read_ep(&url),

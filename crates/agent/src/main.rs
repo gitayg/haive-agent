@@ -50,6 +50,7 @@ mod screen;
 mod screenguard;
 mod securedesk;
 mod shell;
+mod socks;
 mod sharespent;
 mod webrtc;
 mod tls;
