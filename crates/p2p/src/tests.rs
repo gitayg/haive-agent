@@ -88,8 +88,12 @@ fn a_link_that_ends_answers_what_is_waiting() {
 fn the_offer_carries_the_address_the_server_saw() {
     let o = offer(Some(&stun(Some("203.0.113.9:4242".parse().unwrap())))).unwrap();
     assert!(o.sdp.contains("203.0.113.9 4242 typ srflx"), "{}", o.sdp);
-    // The same address as the socket's own adds nothing.
-    assert!(!offer(Some(&stun(None))).unwrap().sdp.contains("srflx"));
+    // The same address as the socket's own adds nothing. (A machine with Docker is seen under
+    // another address from its bridge network, which does count.)
+    let sdp = offer(Some(&stun(None))).unwrap().sdp;
+    let of = |kind: &str| -> Vec<String> { sdp.lines().filter(|l| l.contains(kind)).map(|l| l.split(' ').skip(4).take(2).collect::<Vec<_>>().join(":")).collect() };
+    let hosts = of("typ host");
+    assert!(!hosts.is_empty() && of("typ srflx").iter().all(|a| !hosts.contains(a)), "{sdp}");
     // A server that is not there costs a second, not the link.
     let t = Instant::now();
     offer(Some("192.0.2.1:9")).unwrap();
