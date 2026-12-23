@@ -1136,6 +1136,14 @@ faster.
     itai socks orin
     curl --socks5-hostname 127.0.0.1:1080 https://ifconfig.me
 
+3.46.0: `itai socks` goes straight to the device when it can (hub 3.70.0): over the LAN, or over the internet
+through both routers (WebRTC: ICE, DTLS, SCTP over UDP; crate `it-ai-p2p`). The offer and answer cross end to
+end sealed, so the hub cannot put itself in between. It says which way it took; where the networks block it
+(two strict NATs, UDP blocked) the hub carries the traffic as before, and it changes over either way without
+losing a connection. `itai` still checks in through the hub every 30 s, so revoking its token ends a direct
+proxy too; so does the hub being away for 2 minutes. `--relay` never goes direct. Each end sees the other's
+IP address, and the hub's UDP port sees both.
+
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
 

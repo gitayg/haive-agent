@@ -534,6 +534,8 @@ fn privileged_path(path: &str) -> bool {
             | "/socks/up"
             | "/socks/down"
             | "/socks/close"
+            | "/socks/ping"
+            | "/socks/rtc"
             | "/move"
             | "/persist"
             | "/download"
@@ -587,14 +589,14 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
     }
     // A proxy's traffic (socks.rs): only end to end, and its secret, which the hub never had, is
     // the authorization. Under strict governance the gate before this one has already refused it.
-    if matches!(path.as_str(), "/socks/up" | "/socks/down" | "/socks/close") {
+    if matches!(path.as_str(), "/socks/up" | "/socks/down" | "/socks/close" | "/socks/ping" | "/socks/rtc") {
         if !e2e_inner {
             let _ = req.respond(Response::from_string(format!("{path} is served only end to end")).with_status_code(403));
             return;
         }
         let q = |k: &str| query_val(&url, k).unwrap_or_default();
         let n = |k: &str| q(k).parse().unwrap_or(0);
-        let (st, b) = crate::socks::call(&path, &q("k"), n("seq"), n("ack"), || {
+        let (st, b) = crate::socks::call(&path, &q("k"), n("seq"), n("ack"), &percent_decode(&q("stun")), || {
             let mut b = Vec::new();
             let _ = std::io::Read::read_to_end(&mut std::io::Read::take(req.as_reader(), 4 << 20), &mut b);
             b

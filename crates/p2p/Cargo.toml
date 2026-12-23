@@ -1,0 +1,13 @@
+[package]
+name = "it-ai-p2p"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+if-addrs = "0.16"
+it-ai-crypto = { path = "../crypto" }
+
+[features]
+fips = ["it-ai-crypto/fips"]

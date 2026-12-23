@@ -18,7 +18,7 @@ default = ["screen"]
 screen = ["dep:xcap", "dep:pipewire"]
 # The FIPS build (docs/FIPS-MODE.md): every cryptographic call through the AWS-LC FIPS module
 # (it-ai-crypto), and the self-signed certificate through rcgen's aws-lc-rs backend, not ring.
-fips = ["it-ai-crypto/fips", "it-ai-cap/fips", "it-ai-hc1/fips", "it-ai-gov/fips", "rcgen/aws_lc_rs", "rcgen/fips"]
+fips = ["it-ai-p2p/fips", "it-ai-crypto/fips", "it-ai-cap/fips", "it-ai-hc1/fips", "it-ai-gov/fips", "rcgen/aws_lc_rs", "rcgen/fips"]
 
 [dependencies]
 tiny_http = { version = "0.12", features = ["ssl-rustls"] }
@@ -57,6 +57,7 @@ portable-pty = "0.8"
 ruzstd = "0.9.1"
 
 # WebRTC for the dashboard shell over the LAN (agent 3.36.0, webrtc.rs): sans-IO, DTLS/SRTP on aws-lc-rs.
+it-ai-p2p = { path = "../p2p" }
 str0m = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
 
 # setsid() when backgrounding, so the detached agent survives the terminal/SSH

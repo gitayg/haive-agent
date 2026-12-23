@@ -81,6 +81,9 @@ enum Cmd {
         /// how long the device serves it, 5 to 720
         #[arg(long, default_value_t = 480)]
         minutes: u64,
+        /// send everything through the hub, never straight to the device
+        #[arg(long)]
+        relay: bool,
     },
     /// watch a device's screen, end to end (never through the hub relay), in a local page
     Screen {
@@ -461,9 +464,9 @@ async fn main() {
             Ok(t) => shell::run(&ctl, &t, o).await,
             Err(e) => Err(e.into()),
         },
-        Cmd::Socks { device, port, minutes } => match ctl.resolve(device).await {
+        Cmd::Socks { device, port, minutes, relay } => match ctl.resolve(device).await {
             // Someone has to approve it, usually the person who just typed this.
-            Ok(t) => socks::run(&ctl, &t, device, *port, *minutes, Opts { wait: Wait::secs(cli.wait.unwrap_or(300)), ..o }).await,
+            Ok(t) => socks::run(&ctl, &t, device, *port, *minutes, *relay, Opts { wait: Wait::secs(cli.wait.unwrap_or(300)), ..o }).await,
             Err(e) => Err(e.into()),
         },
         Cmd::Screen { device, view } => match ctl.resolve(device).await {

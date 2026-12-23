@@ -117,15 +117,64 @@ fn only_the_secret_reaches_a_tunnel_and_a_closed_one_is_gone() {
     let secret = "s3cret";
     let key = it_ai_crypto::sha256_hex(secret.as_bytes());
     assert_eq!(open("abc", 5).unwrap_err().0, 400);
-    assert_eq!(call("/socks/up", secret, 0, 0, Vec::new).0, 410);
+    assert_eq!(call("/socks/up", secret, 0, 0, "", Vec::new).0, 410);
     open(&key, 5).unwrap();
     open(&key, 5).unwrap();
-    assert_eq!(call("/socks/up", &key, 0, 0, Vec::new).0, 410, "the hash the hub saw is not the secret");
-    assert_eq!(call("/socks/up", secret, 0, 0, Vec::new).0, 204);
+    assert_eq!(call("/socks/up", &key, 0, 0, "", Vec::new).0, 410, "the hash the hub saw is not the secret");
+    assert_eq!(call("/socks/up", secret, 0, 0, "", Vec::new).0, 204);
     let t = find(secret).unwrap();
     *t.last.lock().unwrap() = Instant::now().checked_sub(IDLE).unwrap();
-    assert_eq!(call("/socks/up", secret, 1, 0, Vec::new).0, 410, "idle");
+    assert_eq!(call("/socks/up", secret, 1, 0, "", Vec::new).0, 410, "idle");
     open(&key, 5).unwrap();
-    assert_eq!(call("/socks/close", secret, 0, 0, Vec::new).0, 204);
-    assert_eq!(call("/socks/down", secret, 0, 0, Vec::new).0, 410);
+    assert_eq!(call("/socks/close", secret, 0, 0, "", Vec::new).0, 204);
+    assert_eq!(call("/socks/down", secret, 0, 0, "", Vec::new).0, 410);
+}
+
+#[test]
+fn a_direct_link_carries_the_tunnel_but_only_the_hub_keeps_it_alive() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dest = l.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        s.write_all(b"direct").unwrap();
+    });
+    let t = tunnel();
+    let link = || {
+        let o = it_ai_p2p::offer(None).unwrap();
+        let a = t.link(&o.sdp, "").unwrap();
+        let l = o.accept(&a).unwrap();
+        while !l.is_up() {
+            assert!(!l.is_over());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        l
+    };
+    let ask = |l: &it_ai_p2p::Link, op, seq, body: Vec<u8>| {
+        let (tx, rx) = mpsc::channel();
+        l.call(it_ai_p2p::Request { op, seq, ack: seq, body }, Box::new(move |a| tx.send(a).unwrap()));
+        rx.recv_timeout(Duration::from_secs(25)).unwrap()
+    };
+    let old = Instant::now().checked_sub(IDLE / 2).unwrap();
+    *t.last.lock().unwrap() = old;
+    let a = link();
+    assert_eq!(ask(&a, UP, 0, f(OPEN, 1, dest.as_bytes())).unwrap().0, 204);
+    let mut raw = Vec::new();
+    let mut seq = 0;
+    while !raw.windows(6).any(|w| w == b"direct") {
+        let (st, b) = ask(&a, DOWN, seq, vec![]).unwrap();
+        assert_eq!(st, 200);
+        raw.extend(b);
+        seq += 1;
+    }
+    assert_eq!(*t.last.lock().unwrap(), old, "direct traffic must not stand in for the hub");
+    // A newer link replaces it; the end of the tunnel ends that one.
+    let b = link();
+    let t0 = Instant::now();
+    while !a.is_over() {
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(b.is_up());
+    t.close();
+    assert!(matches!(ask(&b, UP, 1, vec![]), None | Some((410, _))));
 }

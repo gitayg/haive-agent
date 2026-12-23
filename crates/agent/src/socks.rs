@@ -15,8 +15,13 @@
 //! restarts. Frame: type u8, connection u32, length u32 (big endian), then `length` bytes.
 //! Each connection has a window in each direction, so one stalled download cannot fill memory.
 //!
+//! - `POST /socks/rtc?k=&stun=` (3.46.0): a WebRTC offer, answered with this device's. The same
+//!   up and down calls then go straight between the two (`it-ai-p2p`), over the LAN or the internet,
+//!   while `/socks/ping` keeps coming through the hub: the hub checks the controller's token on each,
+//!   so a revoked one still ends the tunnel.
+//!
 //! This device's own loopback and link-local addresses (cloud metadata) are refused. A tunnel ends
-//! at its time limit, or `IDLE` after its controller was last heard (it is always asking).
+//! at its time limit, or `IDLE` after its controller was last heard through the hub (it is always asking).
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
@@ -29,6 +34,10 @@ pub const DATA: u8 = 2;
 pub const EOF: u8 = 3;
 pub const RESET: u8 = 4;
 pub const WINDOW: u8 = 5;
+
+/// `it_ai_p2p::Request::op`.
+pub const UP: u8 = 1;
+pub const DOWN: u8 = 2;
 
 /// Bytes in flight per connection and direction before the other end must acknowledge.
 pub const WINDOW_BYTES: usize = 1 << 20;
@@ -87,6 +96,8 @@ pub struct Tunnel {
     up: Mutex<Up>,
     streams: Mutex<HashMap<u32, Arc<Stream>>>,
     closed: AtomicBool,
+    /// Counts direct links; only the newest is served.
+    links: AtomicUsize,
     allow_loopback: bool,
 }
 
@@ -152,6 +163,7 @@ impl Tunnel {
             up: Mutex::default(),
             streams: Mutex::default(),
             closed: AtomicBool::new(false),
+            links: AtomicUsize::new(0),
             allow_loopback: false,
         })
     }
@@ -184,7 +196,6 @@ impl Tunnel {
     /// Chunk `seq` of what goes to the controller, waiting up to `wait` for it. `ack`: every chunk
     /// below it has arrived. Ok(None): nothing yet. Err: that chunk is gone (acknowledged).
     fn down(&self, seq: u64, ack: u64, wait: Duration) -> Result<Option<Vec<u8>>, ()> {
-        self.touch();
         let until = Instant::now() + wait;
         let mut o = self.out.lock().unwrap();
         o.chunks.retain(|k, _| *k >= ack);
@@ -214,7 +225,6 @@ impl Tunnel {
 
     /// Chunk `seq` from the controller; frames run in order whatever order the chunks arrive in.
     fn up(self: &Arc<Self>, seq: u64, body: Vec<u8>) -> Result<(), &'static str> {
-        self.touch();
         let mut u = self.up.lock().unwrap();
         if seq < u.next {
             return Ok(());
@@ -246,6 +256,33 @@ impl Tunnel {
         }
         u.partial = buf[at..].to_vec();
         Ok(())
+    }
+
+    /// One call from the controller, whichever way it came: (status, body).
+    fn serve(self: &Arc<Self>, op: u8, seq: u64, ack: u64, body: Vec<u8>) -> (u16, Vec<u8>) {
+        if self.over() {
+            return (410, b"this proxy has ended".to_vec());
+        }
+        match op {
+            UP => match self.up(seq, body) {
+                Ok(()) => (204, Vec::new()),
+                Err(e) => (409, e.as_bytes().to_vec()),
+            },
+            DOWN => match self.down(seq, ack, POLL) {
+                Ok(Some(b)) => (200, b),
+                Ok(None) => (204, Vec::new()),
+                Err(()) => (409, b"already acknowledged".to_vec()),
+            },
+            _ => (404, Vec::new()),
+        }
+    }
+
+    /// Answer the controller's offer of a direct link, which then serves this tunnel alone.
+    fn link(self: &Arc<Self>, offer: &str, stun: &str) -> Result<String, String> {
+        let mine = self.links.fetch_add(1, Ordering::SeqCst) + 1;
+        let (t, k) = (self.clone(), self.clone());
+        let handler = Arc::new(move |r: it_ai_p2p::Request| t.serve(r.op, r.seq, r.ack, r.body));
+        it_ai_p2p::answer(offer, Some(stun).filter(|s| !s.is_empty()), handler, move || !k.over() && k.links.load(Ordering::SeqCst) == mine)
     }
 
     fn frame(self: &Arc<Self>, kind: u8, id: u32, data: &[u8]) {
@@ -447,18 +484,17 @@ fn find(secret: &str) -> Option<Arc<Tunnel>> {
     tunnels().lock().unwrap().get(&it_ai_crypto::sha256_hex(secret.as_bytes())).filter(|t| !t.over()).cloned()
 }
 
-/// `/socks/up`, `/socks/down` and `/socks/close`: (status, body). 410: no such tunnel (any more).
-pub fn call(path: &str, secret: &str, seq: u64, ack: u64, body: impl FnOnce() -> Vec<u8>) -> (u16, Vec<u8>) {
+/// A call that came through the hub: (status, body). 410: no such tunnel (any more).
+pub fn call(path: &str, secret: &str, seq: u64, ack: u64, stun: &str, body: impl FnOnce() -> Vec<u8>) -> (u16, Vec<u8>) {
     let Some(t) = find(secret) else { return (410, b"this proxy has ended".to_vec()) };
+    t.touch();
     match path {
-        "/socks/up" => match t.up(seq, body()) {
-            Ok(()) => (204, Vec::new()),
-            Err(e) => (409, e.as_bytes().to_vec()),
-        },
-        "/socks/down" => match t.down(seq, ack, POLL) {
-            Ok(Some(b)) => (200, b),
-            Ok(None) => (204, Vec::new()),
-            Err(()) => (409, b"already acknowledged".to_vec()),
+        "/socks/up" => t.serve(UP, seq, ack, body()),
+        "/socks/down" => t.serve(DOWN, seq, ack, Vec::new()),
+        "/socks/ping" => (204, Vec::new()),
+        "/socks/rtc" => match t.link(&String::from_utf8_lossy(&body()), stun) {
+            Ok(sdp) => (200, sdp.into_bytes()),
+            Err(e) => (409, e.into_bytes()),
         },
         "/socks/close" => {
             t.close();
