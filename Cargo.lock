@@ -432,6 +432,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
+name = "base64"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+
+[[package]]
 name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -610,7 +616,7 @@ name = "boringtun"
 version = "0.7.1"
 dependencies = [
  "aead 0.5.2",
- "base64",
+ "base64 0.22.1",
  "blake2",
  "chacha20poly1305",
  "hex",
@@ -2576,7 +2582,7 @@ version = "0.1.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96547c2556ec9d12fb1578c4eaf448b04993e7fb79cbaad930a656880a6bdfa0"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "bytes",
  "futures-channel",
  "futures-util",
@@ -2876,11 +2882,11 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "it-ai-agent"
-version = "3.46.0"
+version = "3.47.0"
 dependencies = [
  "arboard",
  "aws-lc-rs",
- "base64",
+ "base64 0.22.1",
  "boringtun",
  "clap",
  "cpal",
@@ -2896,6 +2902,7 @@ dependencies = [
  "mdns-sd",
  "nokhwa",
  "pipewire",
+ "plist",
  "portable-pty",
  "rcgen 0.13.2",
  "rustls",
@@ -2924,10 +2931,10 @@ dependencies = [
 
 [[package]]
 name = "it-ai-cap"
-version = "3.46.0"
+version = "3.47.0"
 dependencies = [
  "aws-lc-rs",
- "base64",
+ "base64 0.22.1",
  "ed25519-dalek",
  "it-ai-crypto",
  "serde_json",
@@ -2936,7 +2943,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-cli"
-version = "3.46.0"
+version = "3.47.0"
 dependencies = [
  "clap",
  "it-ai-crypto",
@@ -2951,7 +2958,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-crypto"
-version = "3.46.0"
+version = "3.47.0"
 dependencies = [
  "aws-lc-fips-sys",
  "aws-lc-rs",
@@ -2964,7 +2971,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-direct"
-version = "3.46.0"
+version = "3.47.0"
 dependencies = [
  "http",
  "it-ai-cap",
@@ -2982,7 +2989,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-gov"
-version = "3.46.0"
+version = "3.47.0"
 dependencies = [
  "it-ai-crypto",
  "serde_json",
@@ -2990,7 +2997,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-hc1"
-version = "3.46.0"
+version = "3.47.0"
 dependencies = [
  "it-ai-crypto",
  "rustls",
@@ -3002,10 +3009,10 @@ dependencies = [
 
 [[package]]
 name = "it-ai-mcp"
-version = "3.46.0"
+version = "3.47.0"
 dependencies = [
  "anyhow",
- "base64",
+ "base64 0.22.1",
  "it-ai-crypto",
  "it-ai-direct",
  "reqwest",
@@ -3020,7 +3027,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-p2p"
-version = "3.46.0"
+version = "3.47.0"
 dependencies = [
  "if-addrs 0.16.0",
  "it-ai-crypto",
@@ -4342,7 +4349,7 @@ version = "3.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d30c53c26bc5b31a98cd02d20f25a7c8567146caf63ed593a9d87b2775291be"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "serde_core",
 ]
 
@@ -4548,6 +4555,18 @@ name = "pkg-config"
 version = "0.3.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
+
+[[package]]
+name = "plist"
+version = "1.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "24b7d8d5181a0c291c2d97c98490da4bc3bd8968c4826523d80f6f5b04e60a0e"
+dependencies = [
+ "base64 0.23.1",
+ "indexmap 2.14.0",
+ "quick-xml 0.42.0",
+ "time",
+]
 
 [[package]]
 name = "png"
@@ -4771,6 +4790,15 @@ name = "quick-xml"
 version = "0.39.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdcc8dd4e2f670d309a5f0e83fe36dfdc05af317008fea29144da1a2ac858e5e"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "memchr",
 ]
@@ -5051,7 +5079,7 @@ version = "0.12.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "bytes",
  "futures-core",
  "futures-util",
@@ -5105,7 +5133,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "14db48ee17a9ba61810ab1a9c1beb7d06d8136ae39ac25a1137f10d357af01af"
 dependencies = [
  "async-trait",
- "base64",
+ "base64 0.22.1",
  "chrono",
  "futures",
  "pastey",
@@ -6371,7 +6399,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 name = "ureq"
 version = "2.12.1"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "flate2",
  "it-ai-crypto",
  "log",
@@ -7512,7 +7540,7 @@ version = "0.45.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac0099a336829fbf54c26b5f620c68980ebbe37196772aeaf6118df4931b5cb0"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "block",
  "cocoa 0.26.1",
  "core-graphics 0.24.0",

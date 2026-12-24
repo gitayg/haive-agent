@@ -1585,6 +1585,16 @@ fn exec_ep(body: &str, cfg: &Config) -> Resp {
     if cmd.is_empty() {
         return json_resp(&serde_json::json!({"ok": false, "error": "empty command"}), 400);
     }
+    // The developer-machine check and a Mac's software list, read natively on every system.
+    let read = match cmd.as_str() {
+        "it-ai:probe/devtools" => Some(crate::devcheck::report()),
+        #[cfg(target_os = "macos")]
+        "it-ai:probe/packages" => Some(crate::devcheck::mac_packages()),
+        _ => None,
+    };
+    if let Some(stdout) = read {
+        return json_resp(&serde_json::json!({"ok": true, "code": 0, "stdout": stdout, "stderr": "", "truncated": false}), 200);
+    }
     // Hub-authored native posture sentinels: the hub emits `it-ai:probe/<key>`
     // for the Windows av/services/encryption/firewall probes and the
     // empty_recycle_bin fix instead of a PowerShell/manage-bde/netsh command.

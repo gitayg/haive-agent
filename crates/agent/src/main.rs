@@ -10,6 +10,7 @@ mod capture;
 mod clipboard;
 mod cursor;
 mod config;
+mod devcheck;
 mod discovery;
 mod e2edev;
 mod gov;

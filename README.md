@@ -1147,6 +1147,32 @@ IP address, and the hub's UDP port sees both.
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).
 
+## Developer tools, SSH keys and startup items (3.47.0)
+
+The five-minute analysis has a `devtools` section: what a software inventory misses on a developer's machine.
+
+| Kind | What |
+|---|---|
+| `extension` | VS Code, Cursor, Windsurf, VSCodium, Antigravity and Trae extensions, remote ones too |
+| `tool` | nvm and its Node versions, uv and its tools, global npm and bun packages, pipx, cargo |
+| `ssh-key` | keys in `authorized_keys`: type, SHA256 fingerprint, comment, options |
+| `startup` | launchd agents and daemons, systemd services, desktop autostart, Run keys, Startup folders, sign-in tasks |
+| `job` | cron, systemd timers, timed launchd jobs, scheduled tasks |
+| `note` | what could not be read, such as other people's files when the agent is not root |
+
+Tab-separated after a `#dev` header: kind, name, version (or when it runs), user, source, path, detail, flag.
+The flag is a hint to look, not a verdict: Apple's name outside `/System`, a program in a temporary folder,
+a command that downloads and runs code or hides itself.
+
+It only reads files, and runs nothing it finds in a home folder. Keys are sent as fingerprints; in commands,
+what looks like a secret becomes `***`. Hiding goes by names and shapes, so keep secrets out of command lines
+anyway. Distribution units in `/usr/lib/systemd` and Windows' own tasks under `\Microsoft` are left out.
+Not covered: browser extensions, JetBrains plugins, WSL.
+
+A Mac's `packages` are now its applications with their versions as well as Homebrew's. It was one or the other.
+
+Agents read it with `system_report`, kind `devtools` (hub 3.72.0).
+
 ## End-to-end channel to devices (3.28.0)
 
 With a hub 3.47.0 or newer, the MCP and `itai` reach a device that is not on their LAN through

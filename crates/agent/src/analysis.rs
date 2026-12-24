@@ -129,7 +129,7 @@ fn run(cmd: &str) -> String {
 }
 
 fn snapshot() -> BTreeMap<String, String> {
-    commands()
+    let mut all: BTreeMap<String, String> = commands()
         .into_iter()
         .map(|(k, cmd)| {
             // On Windows the posture probes run as native WMI/shell32 code
@@ -151,9 +151,15 @@ fn snapshot() -> BTreeMap<String, String> {
                     _ => {}
                 }
             }
+            #[cfg(target_os = "macos")]
+            if k == "packages" {
+                return (k.to_string(), crate::devcheck::mac_packages());
+            }
             (k.to_string(), run(&cmd))
         })
-        .collect()
+        .collect();
+    all.insert("devtools".into(), crate::devcheck::report());
+    all
 }
 
 /// POST the given sections to the hub. Returns whether the hub wants a full

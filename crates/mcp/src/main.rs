@@ -149,7 +149,7 @@ struct CameraArgs {
 #[derive(Deserialize, schemars::JsonSchema)]
 struct ReportArgs {
     device: String,
-    /// one of: hardware, av, encryption, firewall, processes, services, network, packages
+    /// one of: hardware, av, encryption, firewall, processes, services, network, packages, devtools
     kind: String,
 }
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -639,7 +639,7 @@ impl Srv {
         self.hub(self.client().get(self.m("sys", &extra))).await
     }
 
-    #[tool(description = "Get a system report from a device. kind: hardware, av (antivirus status), encryption (disk encryption), firewall, processes, services, network (ARP neighbors), packages (installed software).")]
+    #[tool(description = "Get a system report from a device. kind: hardware, av (antivirus status), encryption (disk encryption), firewall, processes, services, network (ARP neighbors), packages (installed software), devtools (agent 3.47.0+: editor extensions, nvm/uv/npm/pipx/cargo tools in home folders, SSH authorized_keys fingerprints, startup items and scheduled jobs; secrets in commands are masked).")]
     async fn system_report(&self, Parameters(a): Parameters<ReportArgs>) -> Result<CallToolResult, ErrorData> {
         let r = self.sys(&a.device, &a.kind, "", false).await?;
         self.finish(r, &fmt_output).await

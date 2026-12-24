@@ -74,6 +74,10 @@ libc = "0.2"
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 cpal = "0.15"
 
+# Property lists (startup items and app versions in devcheck.rs), XML and binary.
+[target.'cfg(target_os = "macos")'.dependencies]
+plist = { version = "1.8", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
 # Native security-posture probes (winprobe.rs): WMI queries for AV/BitLocker/
@@ -156,6 +160,7 @@ tracing = "0.1"
 # Tests only: an independent SHA-256 and ed25519 signer to check it-ai-crypto against (in a FIPS
 # build, the module's results against these).
 [dev-dependencies]
+plist = { version = "1.8", default-features = false }
 sha2 = "0.10"
 ed25519-dalek = "2"
 # ML-DSA-65 capability tokens for the LAN-direct gate's tests (src/http/capability_tests.rs).
