@@ -430,7 +430,7 @@ impl Xfer {
             inn.in_flight.remove(&i);
             if let Err(e) = res {
                 if !inn.done && !inn.cancelled {
-                    eprintln!("xfer {}: {e}", self.meta.xfer);
+                    eprintln!("xfer {}: {}", self.meta.xfer, crate::relaycred::scrub(&e));
                     inn.done = true;
                     inn.success = false;
                     inn.error = e;

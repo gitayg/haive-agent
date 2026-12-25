@@ -1208,10 +1208,7 @@ fn persist_ep() -> Resp {
 }
 
 pub(crate) fn download_bytes(url: &str) -> Option<Vec<u8>> {
-    let mut reader = ureq::get(url).call().ok()?.into_reader();
-    let mut buf = Vec::new();
-    reader.read_to_end(&mut buf).ok()?;
-    Some(buf)
+    crate::updatelock::download(url)
 }
 
 

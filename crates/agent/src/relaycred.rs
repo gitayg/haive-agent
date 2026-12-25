@@ -59,6 +59,31 @@ pub fn urlencode(s: &str) -> String {
         .collect()
 }
 
+/// Where the values of `tok=` and `dtok=` are in `b`.
+pub(crate) fn secret_spans(b: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let (mut v, mut i) = (Vec::new(), 0);
+    while let Some(p) = b[i..].windows(4).position(|w| w == b"tok=") {
+        let s = i + p + 4;
+        let e = b[s..].iter().position(|c| !(c.is_ascii_alphanumeric() || b"-_.~%".contains(c))).map_or(b.len(), |n| s + n);
+        v.push(s..e);
+        i = e;
+    }
+    v
+}
+
+/// An error for the log. One from an HTTP request names its URL, and a relay URL carries this
+/// device's credential.
+pub(crate) fn scrub(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    let mut at = 0;
+    for r in secret_spans(s.as_bytes()) {
+        o.push_str(&s[at..r.start]);
+        o.push_str("<hidden>");
+        at = r.end;
+    }
+    o + &s[at..]
+}
+
 /// `id=<rid>` plus `&tok=<t>` when there is a token — the query every relay URL carries.
 pub fn auth_query(relay_id: &str, token: &str) -> String {
     let mut q = format!("id={}", urlencode(relay_id));

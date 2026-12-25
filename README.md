@@ -1173,6 +1173,17 @@ A Mac's `packages` are now its applications with their versions as well as Homeb
 
 Agents read it with `system_report`, kind `devtools` (hub 3.72.0).
 
+## An update that never ended (3.49.1)
+
+A relay agent compares its own binary with the hub's every two minutes and updates itself, with no approval. That
+download had no time limit, so one cut off silently (a computer going to sleep, a network change) held the "one update
+at a time" slot for good: the agent stopped updating and answered the hub's **Update** with "an update is already in
+progress". It now gives up after 60 seconds without data and tries again. An older agent in that state needs its
+service, or the computer, restarted once.
+
+Failed policy fetches no longer write the relay URL, which carries the device's credential, to `agent.log`; copies
+already there are overwritten at the next start.
+
 ## Which network a device is on (3.49.0)
 
 The five-minute analysis' `network` section now starts with a `#net` line: the router, the interface the default

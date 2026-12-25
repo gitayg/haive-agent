@@ -111,7 +111,7 @@ pub fn start(dir: &Path, cred: Arc<RelayCred>) {
         .name("gov-policy".into())
         .spawn(|| loop {
             if let Err(e) = refresh() {
-                eprintln!("gov: policy: {e}");
+                eprintln!("gov: policy: {}", crate::relaycred::scrub(&e.to_string()));
             }
             std::thread::sleep(REFRESH);
         })
@@ -761,7 +761,7 @@ fn push_loop() {
                 Ok(true) => continue,
                 Ok(false) => break,
                 Err(e) => {
-                    eprintln!("gov: audit send: {e}");
+                    eprintln!("gov: audit send: {}", crate::relaycred::scrub(&e.to_string()));
                     std::thread::sleep(Duration::from_secs(30));
                     break;
                 }

@@ -259,8 +259,28 @@ pub(crate) fn adopt_stdio(path: &Path) -> bool {
 /// as `open` opens it (never through a link) but not created; a log that fails
 /// those checks is left alone, with a line on stderr.
 pub(crate) fn cap(path: &Path) {
-    if let Err(why) = open_log(path, false) {
-        eprintln!("log: not trimming {}: {why}", path.display());
+    match open_log(path, false) {
+        Ok(Some(_)) => hide_secrets(path),
+        Ok(None) => {}
+        Err(why) => eprintln!("log: not trimming {}: {why}", path.display()),
+    }
+}
+
+/// Agents before 3.49.1 wrote the relay URL, credential included, when a policy fetch failed.
+/// Each is overwritten where it stands, same length, so another writer's appends are not touched.
+/// Called once `open_log` has vouched for the path (on Unix a 0700 directory of ours).
+fn hide_secrets(path: &Path) {
+    use std::io::{Seek, SeekFrom, Write};
+    let Ok(b) = std::fs::read(path) else { return };
+    let spans = crate::relaycred::secret_spans(&b);
+    if spans.iter().all(|r| b[r.clone()].iter().all(|c| *c == b'x')) {
+        return;
+    }
+    let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(path) else { return };
+    for r in spans {
+        if f.seek(SeekFrom::Start(r.start as u64)).and_then(|_| f.write_all(&vec![b'x'; r.len()])).is_err() {
+            return;
+        }
     }
 }
 
@@ -268,6 +288,21 @@ pub(crate) fn cap(path: &Path) {
 mod tests {
     use super::*;
     use std::fs::OpenOptions;
+
+    #[test]
+    fn a_credential_already_in_the_log_is_overwritten() {
+        let d = scratch("secrets");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("agent.log");
+        let line = "gov: policy: http://h/relay/gov/policy?id=hc-1&tok=hdev_ab12: status code 502\n";
+        std::fs::write(&p, format!("start\n{line}{line}end\n")).unwrap();
+        cap(&p);
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(t, format!("start\n{0}{0}end\n", line.replace("hdev_ab12", "xxxxxxxxx")));
+        assert_eq!(crate::relaycred::scrub(line.trim_end()), "gov: policy: http://h/relay/gov/policy?id=hc-1&tok=<hidden>: status code 502");
+        assert_eq!(crate::relaycred::scrub("no secret é"), "no secret é");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("it-ai-logfile-{tag}-{}", std::process::id()));

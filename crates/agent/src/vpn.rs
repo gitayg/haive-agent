@@ -312,7 +312,7 @@ fn resume(d: Desired, generation: u64) {
             }
             match apply_desired(d.clone()) {
                 Ok(_) => return,
-                Err(e) => println!("[vpn] resume failed, retrying in 30s: {e}"),
+                Err(e) => println!("[vpn] resume failed, retrying in 30s: {}", crate::relaycred::scrub(&e.to_string())),
             }
         }
         std::thread::sleep(Duration::from_secs(30));
@@ -339,7 +339,7 @@ fn ticker() {
         if let Some(next) = expired {
             if let Err(e) = reconcile_peers(&next.peers) {
                 // The watchdog's next check decides whether the device needs rebuilding.
-                println!("[vpn] dropping expired passes: {e}");
+                println!("[vpn] dropping expired passes: {}", crate::relaycred::scrub(&e.to_string()));
             }
         }
         let (enabled, old) = {
@@ -498,7 +498,7 @@ fn iface_down(live: &mut Option<Live>) {
     #[cfg(target_os = "linux")]
     if let Some(Live::Userspace(d)) = live.take() {
         if let Err(e) = d.stop() {
-            println!("[vpn] {e}");
+            println!("[vpn] {}", crate::relaycred::scrub(&e.to_string()));
         }
     }
     *live = None;

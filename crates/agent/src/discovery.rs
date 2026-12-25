@@ -245,9 +245,5 @@ fn unchanged_upstream(bin_base: &str, asset: &str, own_hash: &str) -> bool {
 }
 
 fn download_agent(url: &str) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let mut r = ureq::get(url).call().ok()?.into_reader();
-    let mut buf = Vec::new();
-    r.read_to_end(&mut buf).ok()?;
-    Some(buf)
+    crate::updatelock::download(url)
 }

@@ -13,7 +13,9 @@
 //! waiting on its answer, so a second caller is refused at once (the loop skips
 //! its cycle) rather than blocking for the length of someone else's download.
 
+use std::io::Read;
 use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::Duration;
 
 static SLOT: Mutex<()> = Mutex::new(());
 
@@ -32,6 +34,24 @@ pub(crate) fn try_begin() -> Option<UpdateSlot> {
     }
 }
 
+/// How long an update download may go without a byte arriving. It has to end: the slot is held
+/// while it runs, and with no limit a connection that died silently (the computer slept, the
+/// network changed) kept it for good. That device never updated again until its agent was
+/// restarted, and refused the hub's `/update` as "already in progress" (3.40.0, 2026-12-12).
+const QUIET: Duration = Duration::from_secs(60);
+
+/// Everything the updaters fetch: the binary, its signatures, the checksums.
+pub(crate) fn download(url: &str) -> Option<Vec<u8>> {
+    fetch(url, QUIET)
+}
+
+fn fetch(url: &str, quiet: Duration) -> Option<Vec<u8>> {
+    let agent = ureq::AgentBuilder::new().timeout_connect(quiet.min(Duration::from_secs(30))).timeout_read(quiet).timeout_write(quiet).build();
+    let mut buf = Vec::new();
+    agent.get(url).call().ok()?.into_reader().read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
 impl UpdateSlot {
     /// Never release the slot: this process is exiting into the new binary.
     pub(crate) fn hold_until_exit(self) {
@@ -47,6 +67,36 @@ pub(crate) static TEST_SERIAL: Mutex<()> = Mutex::new(());
 mod tests {
     use super::*;
     use std::sync::{Arc, Barrier};
+
+    /// A hub that goes silent, before its answer or halfway through the file, ends the download
+    /// instead of holding the slot for good. A slow one that keeps sending is let finish.
+    #[test]
+    fn a_silent_connection_ends_the_download() {
+        use std::io::Write;
+        let serve = |parts: Vec<&'static str>, gap: u64, hang: bool| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/bin/x", l.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let (mut c, _) = l.accept().unwrap();
+                let _ = c.read(&mut [0u8; 1024]);
+                for p in parts {
+                    let _ = c.write_all(p.as_bytes());
+                    std::thread::sleep(Duration::from_millis(gap));
+                }
+                if hang {
+                    std::thread::sleep(Duration::from_secs(20));
+                }
+            });
+            url
+        };
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n";
+        let quiet = Duration::from_millis(700);
+        let t = std::time::Instant::now();
+        assert_eq!(fetch(&serve(vec![], 0, true), quiet), None);
+        assert_eq!(fetch(&serve(vec![head, "abc"], 0, true), quiet), None);
+        assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
+        assert_eq!(fetch(&serve(vec![head, "ab", "cd", "ef"], 400, false), quiet).as_deref(), Some(&b"abcdef"[..]));
+    }
 
     /// Two updaters arriving together: exactly one gets the slot. Both attempts
     /// happen while the winner still holds it (the second barrier), so a lock that
