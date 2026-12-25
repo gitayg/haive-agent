@@ -20,7 +20,7 @@ pub fn install(args: &[String], cli: bool) {
     keep_awake_on_ac();
 }
 
-/// Boot/logon-level autostart — a Scheduled Task (Windows), LaunchDaemon (macOS)
+/// Boot-level autostart — a service (Windows, `winservice`), LaunchDaemon (macOS)
 /// or systemd system service (Linux). More robust than `install` (per-user Run
 /// key / LaunchAgent): survives reboots and restarts the agent if it dies.
 /// Requires elevation to create; run the enrollment command as admin/root.
@@ -30,8 +30,7 @@ pub fn install_service(args: &[String], port: u16) {
     let exe = env::current_exe().unwrap_or_default();
     #[cfg(windows)]
     {
-        win_install_service(&exe, args);
-        crate::firewall::allow_lan_direct(port);
+        // `winservice::setup` does it on Windows, before this is reached.
     }
     let _ = port;
     #[cfg(target_os = "macos")]
@@ -66,8 +65,12 @@ pub fn current_mode() -> &'static str {
     }
     #[cfg(windows)]
     {
-        if win_task_exists() {
+        if crate::winservice::scm::exists() {
             return "service";
+        }
+        // Agents before 3.50.0 installed this as "service"; it starts at sign-in.
+        if win_task_exists() {
+            return "autostart";
         }
         if win_run_exists() {
             return "autostart";
@@ -102,6 +105,7 @@ pub fn uninstall() {
     {
         win_uninstall();
         win_service_uninstall();
+        crate::winservice::uninstall();
         crate::firewall::remove_lan_direct();
     }
     #[cfg(target_os = "macos")]
@@ -281,28 +285,7 @@ fn win_uninstall() {
     }
 }
 
-// ---- Windows: Scheduled Task (starts at logon, elevated) ----
-#[cfg(windows)]
-fn win_install_service(exe: &Path, args: &[String]) {
-    let mut tr = format!("\"{}\"", exe.display());
-    for a in args {
-        tr.push(' ');
-        tr.push_str(a);
-    }
-    // Same reason as the Run key above: a console-subsystem binary launched by the
-    // task shows a console window at logon. --background makes it re-spawn itself
-    // DETACHED_PROCESS and exit, so the task completes and no window appears.
-    tr.push_str(" --background");
-    let _ = std::process::Command::new("schtasks")
-        .args(["/Create", "/TN", "IT-AI", "/TR", &tr, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"])
-        .status();
-    // Start it now so the agent runs immediately (elevated, in the current user
-    // session), not only after the next logon. Best-effort.
-    let _ = std::process::Command::new("schtasks")
-        .args(["/Run", "/TN", "IT-AI"])
-        .status();
-}
-
+// ---- Windows: the scheduled task agents before 3.50.0 made (at sign-in, elevated) ----
 #[cfg(windows)]
 fn win_service_uninstall() {
     let _ = std::process::Command::new("schtasks")

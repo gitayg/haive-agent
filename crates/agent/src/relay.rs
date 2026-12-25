@@ -29,6 +29,8 @@ pub(crate) fn hello_payload(relay_id: &str, name: &str, sysinfo: &serde_json::Va
         // enforces that policy itself.
         o.insert("gov_version".into(), serde_json::json!(crate::gov::version()));
         o.insert("gov_strict".into(), serde_json::json!(crate::gov::strict()));
+        #[cfg(windows)]
+        o.insert("boot".into(), crate::winservice::report());
         if let Some(m) = crate::elevate::report() {
             o.insert("elevate".into(), m);
         }

@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""The Windows service, on a real Windows (run as administrator, on a machine to throw away).
+
+    python scripts/windows-service-e2e.py <it-ai.exe> [<folder with an older release>]
+
+A small hub on this machine plays the hub's side of the relay. Checks: the switch from a sign-in
+agent to the service and what it leaves behind, a crash, a stop, an older agent offered as an
+update, a hub that never hears from the service (everything must go back), and the removal.
+"""
+import base64, hashlib, http.server, json, os, pathlib, queue, shutil, subprocess, sys, threading, time, urllib.parse
+
+PORT = 18080
+HUB = f"http://127.0.0.1:{PORT}"
+EXE = pathlib.Path(sys.argv[1]).resolve()
+OLD = pathlib.Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
+HOME = pathlib.Path(os.environ["USERPROFILE"])
+SYS = pathlib.Path(r"C:\Windows\System32\config\systemprofile\.it-ai")
+PROGRAM = pathlib.Path(r"C:\Program Files\IT-AI\it-ai.exe")
+NAME = "the test PC"
+
+hellos, asked, answers = [], queue.Queue(), {}
+deaf_to_service, serve_old, bins = False, False, []
+
+
+class Hub(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def say(self, code, body=b""):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        u = urllib.parse.urlparse(self.path)
+        q = dict(urllib.parse.parse_qsl(u.query))
+        tok = q.get("tok") or q.get("token") or self.headers.get("Authorization", "")
+        if u.path == "/relay/hello":
+            v = json.loads(body)
+            service = (v.get("boot") or {}).get("service")
+            if service and deaf_to_service:
+                return self.say(503)
+            hellos.append((time.time(), v, tok))
+            return self.say(200, b"" if "hdev_" in tok else b'{"device_secret":"hdev_test_1"}')
+        if u.path == "/relay/poll":
+            if deaf_to_service and not user_agent_polls():
+                return self.say(503)
+            try:
+                r = asked.get(timeout=3)
+            except queue.Empty:
+                return self.say(204)
+            return self.say(200, json.dumps([r]).encode())
+        if u.path == "/relay/reply":
+            answers[int(q["req"])] = (int(q["st"]), body)
+            return self.say(200)
+        if u.path.startswith("/bin/") and serve_old:
+            f = OLD / u.path[5:]
+            bins.append(u.path)
+            if u.path == "/bin/SHA256SUMS":
+                h = hashlib.sha256((OLD / "it-ai-windows.exe").read_bytes()).hexdigest()
+                return self.say(200, f"{h}  it-ai-windows.exe\n".encode())
+            if f.is_file():
+                return self.say(200, f.read_bytes())
+        self.say(404)
+
+    do_GET = do_POST = do
+
+
+def user_agent_polls():
+    # While the service is refused, only the first agent's connection counts.
+    return not sc_running()
+
+
+def sc_running():
+    return "RUNNING" in run("sc", "query", "IT-AI")
+
+
+def run(*a, **k):
+    p = subprocess.run(a, capture_output=True, text=True, errors="replace", **k)
+    return p.stdout + p.stderr
+
+
+ids = iter(range(1, 10**6))
+
+
+def ask(m, p, body=None, wait=90):
+    i = next(ids)
+    r = {"id": i, "m": m, "p": p}
+    if body is not None:
+        r |= {"b": base64.b64encode(json.dumps(body).encode()).decode(), "ct": "application/json"}
+    asked.put(r)
+    until = time.time() + wait
+    while i not in answers:
+        if time.time() > until:
+            return 0, b"no answer"
+        time.sleep(0.1)
+    return answers.pop(i)
+
+
+def cmd(c):
+    st, b = ask("POST", "/exec", {"cmd": c})
+    try:
+        v = json.loads(b)
+        return (v.get("stdout", "") + v.get("stderr", "")).strip()
+    except ValueError:
+        return f"{st} {b[:200]}"
+
+
+bad = 0
+
+
+def check(what, ok, more=""):
+    global bad
+    bad += not ok
+    print(("ok   " if ok else "FAIL ") + what + (f"  [{more}]" if more != "" and not ok else ""), flush=True)
+
+
+def heard(want, secs, since=None):
+    """The next hello for which `want` holds."""
+    since, until = since or time.time(), time.time() + secs
+    while time.time() < until:
+        for t, v, tok in list(hellos):
+            if t >= since and want(v):
+                return v, tok
+        time.sleep(0.2)
+    return None, None
+
+
+is_service = lambda v: (v.get("boot") or {}).get("service") is True
+is_user = lambda v: (v.get("boot") or {}).get("service") is False
+
+
+def agents():
+    out = run("powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"Name like 'it-ai%'\" | % { \"$($_.ProcessId)|$($_.ExecutablePath)|$($_.SessionId)\" }")
+    return [l.split("|") for l in out.split() and out.splitlines() if "|" in l]
+
+
+def run_value():
+    return "REG_SZ" in run("reg", "query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "IT-AI")
+
+
+def user_agent():
+    p = HOME / "it-ai-77.exe"
+    shutil.copy(EXE, p)
+    env = os.environ | {"HIVE_RELAY_TOKEN": "htok_test", "HIVE_PQ": "off"}
+    t = time.time()
+    subprocess.run([str(p), "--relay", HUB, "--name", NAME, "--persist", "--background"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return heard(is_user, 60, t)
+
+
+def service_log():
+    f = SYS / "agent.log"
+    return f.read_text(errors="replace")[-3000:] if f.exists() else "(no log)"
+
+
+hub = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Hub)
+hub.daemon_threads = True
+threading.Thread(target=hub.serve_forever, daemon=True).start()
+try:
+    print("== a hub that never hears from the service")
+    v, _ = user_agent()
+    check("the sign-in agent connects", bool(v))
+    check("it says it is an administrator here", v and v["boot"]["admin"] is True, v and v.get("boot"))
+    time.sleep(12)
+    cred = (HOME / ".it-ai" / "relay.cred").read_text()
+    deaf_to_service = True
+    t = time.time()
+    p = subprocess.run([str(EXE), "--install"], capture_output=True, text=True)
+    print("     ", p.stdout.strip().replace("\n", " / "))
+    check("the install gives up with its own code", p.returncode == 12, p.returncode)
+    check("after about two minutes", 110 < time.time() - t < 170, time.time() - t)
+    deaf_to_service = False
+    check("no service is left", "1060" in run("sc", "query", "IT-AI"))
+    check("no program or credential is left", not PROGRAM.exists() and not (SYS / "relay.cred").exists())
+    check("the sign-in agent still answers", bool(heard(is_user, 30)[0]))
+    check("with its autostart and its credential", run_value() and (HOME / ".it-ai" / "relay.cred").read_text() == cred)
+
+    print("== the switch, asked for by the hub")
+    before = heard(is_user, 30)[0]
+    t = time.time()
+    st, b = ask("POST", "/boot-service")
+    check("the agent starts it", st == 200 and json.loads(b).get("state") == "starting", (st, b))
+    v, tok = heard(is_service, 60, t)
+    check("the service connects", bool(v), service_log())
+    check("as the same device, with the same name and credential", v and v["relay_id"] == before["relay_id"] and v["name"] == NAME and "hdev_test_1" in tok, (v and v["name"], tok))
+    time.sleep(12)
+    a = agents()
+    check("one agent runs, from Program Files, in session 0", len(a) == 1 and a[0][1].lower() == str(PROGRAM).lower() and a[0][2] == "0", a)
+    check("it is SYSTEM", cmd("whoami").lower() == r"nt authority\system", cmd("whoami"))
+    q = run("sc", "qc", "IT-AI")
+    check("Windows starts it with the computer", "AUTO_START" in q and "LocalSystem" in q and '"C:\\Program Files\\IT-AI\\it-ai.exe" --service-run' in q, q)
+    check("no autostart and no second credential are left", not run_value() and not (HOME / ".it-ai" / "relay.cred").exists())
+    left = [p.name for p in [*PROGRAM.parent.iterdir(), *SYS.iterdir()] if "before-" in p.name or p.name == "service-trial"]
+    check("nothing half done is left", not left, left)
+    acl = run("icacls", str(PROGRAM)) + run("icacls", str(SYS / "relay.cred"))
+    print("     ", acl.replace("\n", " "))
+    check("other users cannot read the credential or change the program", not any(x in run("icacls", str(SYS / "relay.cred")) for x in ["Users", "Everyone"]) and "Users:(I)(RX)" in run("icacls", str(PROGRAM)))
+    check("asking again is refused", ask("POST", "/boot-service")[0] == 409)
+    st, b = ask("GET", "/frame", wait=60)
+    print("      screenshot:", st, len(b), b[:120] if len(b) < 400 else "")
+    print("      winget as SYSTEM:", cmd("winget --version")[:200])
+
+    print("== a crash")
+    pid = agents()[0][0]
+    t = time.time()
+    run("taskkill", "/F", "/PID", pid)
+    v, _ = heard(is_service, 60, t + 1)
+    a = agents()
+    check("Windows starts it again", bool(v) and len(a) == 1 and a[0][0] != pid, a)
+    print(f"      after {time.time() - t:.0f} s")
+
+    print("== a stop, and a start")
+    run("sc", "stop", "IT-AI")
+    time.sleep(12)
+    check("a stopped service stays stopped", not agents() and "STOPPED" in run("sc", "query", "IT-AI"), agents())
+    t = time.time()
+    run("sc", "start", "IT-AI")
+    check("and starts", bool(heard(is_service, 60, t)[0]))
+
+    print("== an agent for one user beside it")
+    env = os.environ | {"HIVE_RELAY_TOKEN": "htok_test"}
+    p = subprocess.run([str(EXE), "--relay", HUB, "--name", "second"], env=env, capture_output=True, text=True, timeout=60)
+    check("does not start", "already runs" in p.stdout and len(agents()) == 1, (p.stdout, agents()))
+
+    if OLD:
+        print("== a hub that serves an older agent")
+        size = PROGRAM.stat().st_size
+        serve_old = True
+        until = time.time() + 200
+        while "/bin/it-ai-windows.exe" not in bins and time.time() < until:
+            time.sleep(1)
+        time.sleep(15)
+        serve_old = False
+        check("it was offered", "/bin/it-ai-windows.exe" in bins, bins)
+        check("and refused", PROGRAM.stat().st_size == size and "too old to run as a Windows service" in service_log(), service_log())
+        check("the service still answers", bool(heard(is_service, 30)[0]))
+
+    print("== installed again over itself")
+    t = time.time()
+    p = subprocess.run([str(EXE), "--install"], capture_output=True, text=True)
+    print("     ", p.stdout.strip().replace("\n", " / "))
+    v, _ = heard(is_service, 30, time.time())
+    check("the service is back, with its name", p.returncode == 0 and v and v["name"] == NAME, (p.returncode, v and v["name"]))
+
+    print("== removed from the hub")
+    st, _ = ask("POST", "/dissolve")
+    time.sleep(12)
+    check("the service and the agent are gone, and stay gone", st == 200 and not agents() and "1060" in run("sc", "query", "IT-AI"), (st, agents(), run("sc", "query", "IT-AI")))
+except Exception as e:
+    import traceback
+    traceback.print_exc()
+    bad += 1
+if bad:
+    print("---- service log\n" + service_log())
+print(f"{bad} failed")
+sys.exit(bool(bad))

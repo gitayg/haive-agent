@@ -60,6 +60,7 @@ mod tls;
 #[cfg_attr(not(feature = "screen"), path = "wayland_headless.rs")]
 mod wayland;
 mod wingetflags;
+mod winservice;
 #[cfg(windows)]
 mod winsession;
 #[cfg(windows)]
@@ -98,7 +99,7 @@ struct Args {
     /// install autostart so it survives reboot (per-user: Run key / LaunchAgent)
     #[arg(long, conflicts_with = "ttl")]
     persist: bool,
-    /// install as a boot/logon service (Scheduled Task / LaunchDaemon / systemd);
+    /// install as a boot service (Windows service / LaunchDaemon / systemd);
     /// more robust than --persist and restarts the agent if it dies. Run elevated.
     #[arg(long, conflicts_with = "ttl")]
     install: bool,
@@ -121,6 +122,12 @@ struct Args {
     /// re-launch detached and exit, so you can close this window
     #[arg(long)]
     background: bool,
+    /// internal: the home folder `--install` takes this device's identity from. Windows only.
+    #[arg(long, hide = true, value_name = "DIR")]
+    install_from: Option<String>,
+    /// internal: started by Windows as its service.
+    #[arg(long, hide = true)]
+    service_run: bool,
     /// internal: grab one screen frame to this file (JPEG) and exit. Used by the
     /// Windows session-0 service to capture from the active user's session.
     #[arg(long, hide = true, value_name = "FILE")]
@@ -522,6 +529,14 @@ fn mics() -> Vec<String> {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some(winservice::RUN) {
+        winservice::run();
+    }
+    agent_main()
+}
+
+pub(crate) fn agent_main() {
     it_ai_crypto::startup_gate();
     it_ai_crypto::tls::install_default();
     if std::env::var_os(relaycred::ENV_RESTART).is_some() {
@@ -535,6 +550,12 @@ fn main() {
         std::process::exit(elevate::root_setup(&home, raw.collect()));
     }
     let mut args = Args::parse();
+    #[cfg(windows)]
+    if args.install && !args.uninstall {
+        let port = env_or("SCREEN_PORT", "8765").parse().unwrap_or(8765);
+        let token = args.relay_token.clone().or_else(|| std::env::var(relaycred::ENV_TOKEN).ok());
+        std::process::exit(winservice::setup(persist_args(), args.install_from.clone(), args.relay.clone(), token, args.mac_id.is_some(), port));
+    }
     // A device moved to another hub from its dashboard still has the first hub in its
     // autostart entry (`hubmove`).
     if !args.uninstall && args.capture_once.is_none() && args.screen_helper.is_none() && args.h264_selftest.is_none() {
@@ -652,6 +673,12 @@ fn main() {
         // and left two instances fighting over the tunnel.
         persistence::install_service(&persist_args(), port);
         println!("IT-AI installed as an elevated service — starts at logon, self-restarting, and started now. You can close this window.");
+        return;
+    }
+    // Installed again for one user, or an autostart left behind: the service is this computer's agent.
+    #[cfg(windows)]
+    if !winservice::running() && !SELF_RESTART.load(std::sync::atomic::Ordering::Relaxed) && winservice::scm::is_running() {
+        println!("The IT-AI service already runs on this computer, so this start exits. To enroll it again use --install as administrator; to remove it, --uninstall.");
         return;
     }
     // From here this process is the long-running agent. Started without a

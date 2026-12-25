@@ -114,6 +114,12 @@ windows-sys = { version = "0.59", features = [
     # screen desktop) and LoadLibrary for SendSAS (sas.dll). cursor.rs: GetCursorInfo.
     "Win32_System_StationsAndDesktops",
     "Win32_System_LibraryLoader",
+    # winservice.rs: the Windows service, its log handles, the consent prompt (SHELLEXECUTEINFOW
+    # has a registry handle) and ending the agent it replaces.
+    "Win32_System_Services",
+    "Win32_System_Console",
+    "Win32_System_Registry",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_UI_WindowsAndMessaging",
 ] }
 # winbootstrap.rs (native winget bootstrap via the WinRT AppX PackageManager) +

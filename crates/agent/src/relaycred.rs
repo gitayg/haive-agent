@@ -198,8 +198,12 @@ pub fn save_enroll_for_persist(path: &Path, hub: &str, enroll: Option<&str>, ree
 /// token (`--relay-token <v>`, `--relay-token=<v>`).
 pub fn strip_persist_args<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
     let (rest, _) = split_token(args);
+    let mut from = false;
     rest.into_iter()
-        .filter(|a| !matches!(a.as_str(), "--install" | "--persist" | "--background" | "--uninstall"))
+        .filter(|a| {
+            let value = std::mem::replace(&mut from, a == "--install-from");
+            !value && !matches!(a.as_str(), "--install" | "--install-from" | "--service-run" | "--persist" | "--background" | "--uninstall")
+        })
         .collect()
 }
 

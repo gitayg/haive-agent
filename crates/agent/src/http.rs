@@ -538,6 +538,7 @@ fn privileged_path(path: &str) -> bool {
             | "/socks/rtc"
             | "/move"
             | "/elevate"
+            | "/boot-service"
             | "/persist"
             | "/download"
             | "/list"
@@ -839,6 +840,16 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
             let (v, st) = crate::elevate::post_ep(&b);
             json_resp(&v, st)
         }
+        #[cfg(windows)]
+        (Method::Get, "/boot-service") => {
+            let (v, st) = crate::winservice::get_ep();
+            json_resp(&v, st)
+        }
+        #[cfg(windows)]
+        (Method::Post, "/boot-service") => {
+            let (v, st) = crate::winservice::post_ep();
+            json_resp(&v, st)
+        }
         (Method::Post, "/persist") => persist_ep(),
         (Method::Get, "/download") => download_ep(&url, cfg),
         (Method::Get, "/list") => fsread::list_ep(&url, cfg),
@@ -1035,6 +1046,12 @@ pub fn update_from(url: &str) -> Resp {
 /// `slot` proves the caller holds the one-update-at-a-time lock. It is released
 /// if the update fails and held for good once the replacement has launched.
 pub(crate) fn apply_update(slot: crate::updatelock::UpdateSlot, bytes: &[u8]) -> bool {
+    // A hub may serve an older agent, which Windows could not start as a service any more.
+    #[cfg(windows)]
+    if crate::winservice::running() && !crate::winservice::can_be_service(bytes) {
+        eprintln!("update: the agent this hub serves is too old to run as a Windows service; staying on {}", crate::VERSION);
+        return false;
+    }
     // Resolve our own path BEFORE self_replace. Afterwards, on Linux, the running
     // binary's inode is unlinked and current_exe() returns a stale
     // ".../it-ai (deleted)" path — exec/spawn against that fail with ENOENT, so we'd
@@ -1086,6 +1103,12 @@ pub(crate) fn restart_agent(slot: crate::updatelock::UpdateSlot) -> bool {
 }
 
 fn restart_exe(slot: crate::updatelock::UpdateSlot, exe: &std::path::Path) -> bool {
+    // Windows starts a service again when it ends by itself; a child of it would be a second agent.
+    #[cfg(windows)]
+    if crate::winservice::running() {
+        slot.hold_until_exit();
+        return true;
+    }
     // Same args, except a relay token moves from argv to HIVE_RELAY_TOKEN so the
     // restarted agent doesn't carry it on its command line.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1179,6 +1202,8 @@ fn dissolve_ep() -> Resp {
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(500));
         crate::persistence::uninstall();
+        #[cfg(windows)]
+        crate::winservice::stopped();
         std::process::exit(0);
     });
     Response::from_string("dissolving — removing autostart and exiting")
@@ -1196,6 +1221,10 @@ fn is_launchd_job() -> bool {
 }
 
 fn persist_ep() -> Resp {
+    #[cfg(windows)]
+    if crate::winservice::running() {
+        return Response::from_string("this agent is the Windows service: it already starts with the computer");
+    }
     crate::persistence::install(&crate::persist_args(), false);
     // On macOS launchd now runs the agent from that entry: this copy steps aside.
     if cfg!(target_os = "macos") && !crate::persistence::current_mode().eq("ephemeral") && !is_launchd_job() {
