@@ -158,6 +158,9 @@ fn snapshot() -> BTreeMap<String, String> {
             (k.to_string(), run(&cmd))
         })
         .collect();
+    if let Some(t) = all.get_mut("network") {
+        *t = crate::netname::report(t);
+    }
     all.insert("devtools".into(), crate::devcheck::report());
     all
 }

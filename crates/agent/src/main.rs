@@ -70,6 +70,7 @@ mod winbootstrap;
 mod winupdate;
 mod enrollprompt;
 mod monitor;
+mod netname;
 mod pqhub;
 
 use std::sync::{mpsc, Arc};

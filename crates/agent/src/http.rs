@@ -13,7 +13,7 @@ use crate::capture::Grabber;
 use crate::input::Ev;
 
 mod fsread;
-mod netcheck;
+pub(crate) mod netcheck;
 mod lanbind;
 #[cfg(test)]
 mod standalone_tests;
@@ -1598,6 +1598,7 @@ fn exec_ep(body: &str, cfg: &Config) -> Resp {
     }
     // The developer-machine check and a Mac's software list, read natively on every system.
     let read = match cmd.as_str() {
+        "it-ai:probe/network" => Some(crate::netname::report(&crate::netname::table())),
         "it-ai:probe/devtools" => Some(crate::devcheck::report()),
         #[cfg(target_os = "macos")]
         "it-ai:probe/packages" => Some(crate::devcheck::mac_packages()),

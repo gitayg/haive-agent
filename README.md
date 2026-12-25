@@ -1173,6 +1173,17 @@ A Mac's `packages` are now its applications with their versions as well as Homeb
 
 Agents read it with `system_report`, kind `devtools` (hub 3.72.0).
 
+## Which network a device is on (3.49.0)
+
+The five-minute analysis' `network` section now starts with a `#net` line: the router, the interface the default
+route uses, and the Wi-Fi name if that interface is on Wi-Fi. The table under it has the router's hardware address,
+which is how a hub (3.77.0+) tells apart two networks that both use 192.168.1.x.
+
+The name comes from `iwgetid`, `iw` or `nmcli` on Linux, `netsh wlan` on Windows (matched to the default route by
+hardware address, so it is right through a Hyper-V switch too) and `ipconfig getsummary` on a Mac. It is empty on a
+cable, and where the system keeps it from a service: recent macOS does, and Windows may with location turned off.
+Nothing is sent to other devices.
+
 ## Run as root from the dashboard (3.48.0, Linux)
 
 An agent that runs as an ordinary user can be made the root service without anyone at the device: an admin

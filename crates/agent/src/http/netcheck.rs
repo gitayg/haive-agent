@@ -52,7 +52,7 @@ fn ms(t: Instant) -> u64 {
 
 pub(crate) fn run() -> Value {
     let started = Instant::now();
-    let gw = std::thread::spawn(|| within(DEADLINE, gateway).flatten());
+    let gw = std::thread::spawn(|| within(DEADLINE, gateway).flatten().map(|(ip, iface)| json!({"ip": ip, "iface": iface})));
     let tcp: Vec<_> = TCP_TARGETS.iter().map(|a| std::thread::spawn(move || tcp_probe(a))).collect();
     let dns: Vec<_> = DNS_NAMES.iter().map(|n| std::thread::spawn(move || dns_probe(n))).collect();
     let portal = std::thread::spawn(|| https_probe(PORTAL_PROBE));
@@ -224,7 +224,7 @@ fn short_err(e: &str) -> String {
     e.chars().take(200).collect()
 }
 
-fn quiet(cmd: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn quiet(cmd: &str, args: &[&str]) -> Option<String> {
     let mut c = Command::new(cmd);
     c.args(args).stdin(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -236,27 +236,16 @@ fn quiet(cmd: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
-/// The default route: `{ip, iface}`.
-fn gateway() -> Option<Value> {
+/// The default route: router and interface.
+pub(crate) fn gateway() -> Option<(String, String)> {
     #[cfg(target_os = "linux")]
-    {
-        let (ip, iface) = linux_gateway(&std::fs::read_to_string("/proc/net/route").ok()?)?;
-        Some(json!({"ip": ip, "iface": iface}))
-    }
+    return linux_gateway(&std::fs::read_to_string("/proc/net/route").ok()?);
     #[cfg(target_os = "macos")]
-    {
-        let (ip, iface) = mac_gateway(&quiet("route", &["-n", "get", "default"])?)?;
-        Some(json!({"ip": ip, "iface": iface}))
-    }
+    return mac_gateway(&quiet("route", &["-n", "get", "default"])?);
     #[cfg(windows)]
-    {
-        let (ip, iface) = windows_gateway(&quiet("route", &["print", "-4", "0.0.0.0"])?)?;
-        Some(json!({"ip": ip, "iface": iface}))
-    }
+    return windows_gateway(&quiet("route", &["print", "-4", "0.0.0.0"])?);
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    {
-        None
-    }
+    None
 }
 
 /// `/proc/net/route`: the line whose destination is 00000000; the gateway is little-endian hex.
