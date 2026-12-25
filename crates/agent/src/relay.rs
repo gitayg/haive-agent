@@ -29,6 +29,9 @@ pub(crate) fn hello_payload(relay_id: &str, name: &str, sysinfo: &serde_json::Va
         // enforces that policy itself.
         o.insert("gov_version".into(), serde_json::json!(crate::gov::version()));
         o.insert("gov_strict".into(), serde_json::json!(crate::gov::strict()));
+        if let Some(m) = crate::elevate::report() {
+            o.insert("elevate".into(), m);
+        }
         if let Some(m) = crate::hubmove::report() {
             o.insert("hub_move".into(), m);
         }

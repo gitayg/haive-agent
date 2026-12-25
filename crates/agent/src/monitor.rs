@@ -556,6 +556,7 @@ pub fn describe(method: &str, path: &str, query: &str, body: &str) -> Option<(&'
         ("POST", "/update") => ("agent", "is updating this agent".into(), none),
         ("POST", "/dissolve") => ("agent", "is removing this agent".into(), none),
         ("POST", "/move") => ("agent", format!("is moving this agent to {}", bs(&bj(), "hub")), none),
+        ("POST", "/elevate") => ("agent", "is making this agent the root service".into(), none),
         ("POST", "/persist") => ("agent", "turned on autostart".into(), none),
         ("GET", "/wol") => ("other", format!("sent Wake-on-LAN to {}", q("mac")), none),
         ("POST", "/schedule/add") => ("job", "scheduled a task".into(), none),

@@ -446,13 +446,39 @@ pub(crate) fn unit_path() -> PathBuf {
     PathBuf::from("/etc/systemd/system/it-ai.service")
 }
 
+/// The root service's entry on systems that have one as a file.
+pub(crate) fn service_entry() -> Option<PathBuf> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Some(unit_path())
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        None
+    }
+}
+
+/// Only this user's autostart: the root service has taken over (`elevate`).
+pub(crate) fn drop_user_autostart() {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    linux_uninstall();
+}
+
+/// One word of a unit's ExecStart: a device name with a space in it is one argument, and `%`
+/// and `$` mean themselves.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn unit_arg(a: &str) -> String {
+    let e = a.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$");
+    if a.is_empty() || a.contains(|c: char| c.is_whitespace() || "\"'\\;".contains(c)) { format!("\"{e}\"") } else { e }
+}
+
 /// The systemd unit, with HOME pinned to the service home (see `service_home`).
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 pub(crate) fn service_unit(exe: &Path, args: &[String], home: &Path) -> String {
     let mut ex = format!("{}", exe.display());
     for a in args {
         ex.push(' ');
-        ex.push_str(a);
+        ex.push_str(&unit_arg(a));
     }
     // Quoted only when needed: systemd splits an unquoted Environment= on spaces.
     let home = home.display().to_string();

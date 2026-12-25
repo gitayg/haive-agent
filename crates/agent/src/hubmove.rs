@@ -215,6 +215,7 @@ fn give_up(error: &str) {
 
 /// The hub answered a poll. Ends a trial, once.
 pub fn hub_answered() {
+    crate::elevate::hub_answered();
     if !ON_TRIAL.load(Ordering::Relaxed) || CONFIRMED.load(Ordering::Relaxed) {
         return;
     }

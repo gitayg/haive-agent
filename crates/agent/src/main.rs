@@ -14,6 +14,7 @@ mod devcheck;
 mod discovery;
 mod e2edev;
 mod gov;
+mod elevate;
 mod entryclean;
 mod entrytoken;
 mod h264;
@@ -525,6 +526,12 @@ fn main() {
     if std::env::var_os(relaycred::ENV_RESTART).is_some() {
         SELF_RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
         std::env::remove_var(relaycred::ENV_RESTART);
+    }
+    // Root's half of `elevate`; its arguments are the agent's own after the first two.
+    let mut raw = std::env::args().skip(1);
+    if raw.next().as_deref() == Some("--root-setup") {
+        let home = raw.next().unwrap_or_default();
+        std::process::exit(elevate::root_setup(&home, raw.collect()));
     }
     let mut args = Args::parse();
     // A device moved to another hub from its dashboard still has the first hub in its

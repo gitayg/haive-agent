@@ -54,6 +54,10 @@ pub fn mask(cmd: &str) -> String {
             }
             continue;
         }
+        // The option before took no value (`--noauth --port 80`): another option is not its secret.
+        if hide > 0 && w.strip_prefix("--").is_some_and(|x| x.starts_with(|c: char| c.is_ascii_alphabetic())) {
+            hide = 0;
+        }
         if hide > 0 {
             hide -= 1;
             // `Authorization: Bearer xyz`: the scheme is not the secret.
@@ -88,4 +92,14 @@ pub fn mask(cmd: &str) -> String {
         out.push(if random_looking(w) { HIDE.into() } else { w.into() });
     }
     out.join(" ")
+}
+
+#[cfg(test)]
+mod option_tests {
+    #[test]
+    fn an_option_after_a_secret_looking_one_stays_readable() {
+        assert_eq!(super::mask("x --noauth --port 80"), "x --noauth --port 80");
+        assert!(!super::mask("x --token abc123 --port 80").contains("abc123"));
+        assert!(!super::mask("x --noauth --token abc123").contains("abc123"));
+    }
 }

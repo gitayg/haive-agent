@@ -537,6 +537,7 @@ fn privileged_path(path: &str) -> bool {
             | "/socks/ping"
             | "/socks/rtc"
             | "/move"
+            | "/elevate"
             | "/persist"
             | "/download"
             | "/list"
@@ -826,6 +827,16 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
             let mut b = String::new();
             let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 16 * 1024), &mut b);
             let (v, st) = crate::hubmove::move_ep(&b);
+            json_resp(&v, st)
+        }
+        (Method::Get, "/elevate") => {
+            let (v, st) = crate::elevate::get_ep();
+            json_resp(&v, st)
+        }
+        (Method::Post, "/elevate") => {
+            let mut b = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 32 * 1024), &mut b);
+            let (v, st) = crate::elevate::post_ep(&b);
             json_resp(&v, st)
         }
         (Method::Post, "/persist") => persist_ep(),

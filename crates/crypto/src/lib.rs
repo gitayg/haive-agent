@@ -19,6 +19,7 @@ mod ed25519;
 mod mldsa;
 /// Length of a raw ML-DSA-65 public key.
 pub use mldsa::PUBLIC_KEY_LEN as MLDSA65_PUBLIC_LEN;
+pub mod browserbox;
 pub mod pq;
 pub mod tls;
 

@@ -1173,6 +1173,24 @@ A Mac's `packages` are now its applications with their versions as well as Homeb
 
 Agents read it with `system_report`, kind `devtools` (hub 3.72.0).
 
+## Run as root from the dashboard (3.48.0, Linux)
+
+An agent that runs as an ordinary user can be made the root service without anyone at the device: an admin
+types an account (root, or one that can use sudo) and its password in the dashboard (hub 3.76.0).
+
+- The device's own `sudo` or `su` checks the password, with its own rules, lockout and log. One try per
+  request, and after three wrong ones the agent refuses for 15 minutes so the account is not locked.
+- The page seals the password to a one-time key of the device (P-256, HKDF-SHA256, AES-256-GCM). It is given to
+  `sudo` or `su` on a private terminal: never a command line, environment, file or log. This does not protect
+  against a hub that serves a changed page.
+- `--root-setup` (internal) then copies the agent to `/usr/local/bin/it-ai-agent`, unless its file is already one
+  only root can change, moves its identity to root's `.it-ai`, and starts `it-ai.service`. The user's agent stays
+  until the hub has answered the new one; after 2 minutes without that, everything is undone.
+- Afterwards commands on the device run as root. Live screen, clipboard and the like need the signed-in desktop
+  and may stop working.
+- It needs systemd, and is refused under strict governance. On macOS and Windows use `--install` from an
+  administrator's terminal: Windows asks for consent on the device's own screen, and this does not get around it.
+
 ## End-to-end channel to devices (3.28.0)
 
 With a hub 3.47.0 or newer, the MCP and `itai` reach a device that is not on their LAN through
