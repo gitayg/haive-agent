@@ -82,7 +82,7 @@ HIVE_RELAY_TOKEN=htok_… ./it-ai --relay https://your-hub.example.com --name <d
 ```
 `--relay-token htok_…` works too, but the environment variable keeps the token off the command
 line. `--persist` adds a per-user autostart entry; `--install` (run as root/admin) installs a boot
-service instead.
+service instead (on Windows from 3.50.0; before, a task that ran at sign-in).
 
 **Run with nothing to enroll with, the agent asks (3.25.0).** Downloaded from the dashboard's
 *Download the agent* link and double-clicked (or started with `--relay <url>` and no token, and
@@ -1172,6 +1172,29 @@ Not covered: browser extensions, JetBrains plugins, WSL.
 A Mac's `packages` are now its applications with their versions as well as Homebrew's. It was one or the other.
 
 Agents read it with `system_report`, kind `devtools` (hub 3.72.0).
+
+## Windows service (3.50.0)
+
+On Windows `--install` made a scheduled task that ran at sign-in, so a restarted computer stayed offline until
+someone signed in. It now makes a real service, `IT-AI`: it runs as SYSTEM, starts with Windows, and Windows starts it
+again after a crash or an update.
+
+    it-ai.exe --install
+
+From an administrator's prompt, SSH included. With nothing else it takes over from the agent already installed for that
+account: same hub, name and device. With `--relay` and a token (the dashboard's install command) it enrolls. The hub
+(3.78.0) has it as **Start before sign-in…**; there, an agent that is not an administrator makes Windows ask on the
+device's screen (`POST /boot-service`).
+
+- The program goes to `C:\Program Files\IT-AI`, the identity to SYSTEM's profile: only administrators can change either.
+- The old agent stays until the hub has heard from the service. After 2 minutes without that everything is put back and
+  setup exits with code 12. Afterwards its autostart, its process and its copy of the credential are removed.
+- Commands run as SYSTEM. Live screen and the clipboard go through a helper in the console session, which also sees the
+  sign-in screen. Monitor mode and the tray icon need the signed-in user's own agent and do not work. `winget` sees the
+  apps installed for all users.
+- The service refuses an update to an agent older than this one, which could not run as a service.
+- `--uninstall` as administrator, or **Dissolve**, removes it. Tasks made by older agents keep working as they did.
+- Tested on Windows by `.github/workflows/windows-service.yml`.
 
 ## An update that never ended (3.49.1)
 

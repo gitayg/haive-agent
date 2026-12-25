@@ -130,7 +130,7 @@ pub(crate) fn home() -> String {
 /// goes. A root service may start with no HOME at all (systemd without `User=`)
 /// or a different one from the `sudo` that installed it, so on unix this is the
 /// passwd entry of the effective uid; the inherited HOME is only a fallback if
-/// that lookup fails. Windows: schtasks runs as the installing user — `home()`.
+/// that lookup fails. Windows has its own setup (`winservice`).
 pub(crate) fn service_home() -> PathBuf {
     #[cfg(unix)]
     {
