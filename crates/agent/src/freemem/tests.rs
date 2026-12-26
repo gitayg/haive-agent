@@ -34,3 +34,14 @@ fn macos_live_metrics_report_free_ram_above_zero_and_within_total() {
     let free_gb = crate::live_metrics()["free_gb"].as_f64().unwrap();
     assert!(free_gb > 0.0 && free_gb <= total_gb, "free_gb={free_gb} total_gb={total_gb}");
 }
+
+#[test]
+fn live_metrics_report_disk_free_within_total() {
+    // The disk-full forecast (#31) relies on these heartbeat fields. A machine
+    // always has at least one disk, so both should be present and consistent.
+    let m = crate::live_metrics();
+    let total = m["disk_total_gb"].as_f64().expect("disk_total_gb present");
+    let free = m["disk_free_gb"].as_f64().expect("disk_free_gb present");
+    assert!(total > 0.0, "disk_total_gb={total}");
+    assert!(free >= 0.0 && free <= total, "disk_free_gb={free} disk_total_gb={total}");
+}

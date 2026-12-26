@@ -406,6 +406,24 @@ pub(crate) fn live_metrics() -> serde_json::Value {
     let free = freemem::free_bytes(sys.total_memory(), sys.available_memory(), freemem::memorystatus_level());
     let free_gb = (free as f64 / 1_073_741_824.0 * 10.0).round() / 10.0;
     let mut m = serde_json::json!({ "cpu_pct": cpu_pct, "free_gb": free_gb });
+    // Disk free/total of the system volume, for the hub's disk-full forecast (#31).
+    // Prefer the OS mount ("/" or "C:\"), else the largest disk.
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    if let Some(d) = disks
+        .list()
+        .iter()
+        .filter(|d| d.total_space() > 0)
+        .max_by_key(|d| {
+            let m = d.mount_point().to_string_lossy().to_string();
+            (m == "/" || m.eq_ignore_ascii_case("C:\\"), d.total_space())
+        })
+    {
+        let gb = |b: u64| (b as f64 / 1_073_741_824.0 * 10.0).round() / 10.0;
+        if let Some(obj) = m.as_object_mut() {
+            obj.insert("disk_free_gb".into(), serde_json::json!(gb(d.available_space())));
+            obj.insert("disk_total_gb".into(), serde_json::json!(gb(d.total_space())));
+        }
+    }
     // Monitor mode, and what can take a watched screen away (a pending reboot, update pop-ups).
     if let (Some(obj), Some(u)) = (m.as_object_mut(), monitor::upkeep_json().as_object()) {
         for (k, v) in u {
