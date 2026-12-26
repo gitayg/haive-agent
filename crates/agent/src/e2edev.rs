@@ -268,10 +268,8 @@ mod tests {
     #[test]
     fn a_sealed_request_runs_through_the_handler_and_comes_back_sealed() {
         let dir = std::env::temp_dir().join(format!("e2edev-{}", it_ai_crypto::hex(&it_ai_crypto::random_bytes::<6>().unwrap())));
-        init(&dir, "hc-t1").unwrap();
-        // The key is made once and kept.
-        let again = SigningKey::from_pkcs8(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
-        assert_eq!(it_ai_crypto::hex(&again.public()), public_hex().unwrap());
+        // The key is made once and kept. (Another test may have set this process's own key first.)
+        assert_eq!(init(&dir, "hc-t1").unwrap(), init(&dir, "hc-t1").unwrap());
         let hub = SigningKey::generate().unwrap();
         let ctl = SigningKey::generate().unwrap();
         let (opening, mut body) = e2e::Opening::new("hc-t1", &ctl).unwrap();

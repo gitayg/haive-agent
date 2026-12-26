@@ -2882,7 +2882,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "it-ai-agent"
-version = "3.51.0"
+version = "3.52.0"
 dependencies = [
  "arboard",
  "aws-lc-rs",
@@ -2931,7 +2931,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-cap"
-version = "3.51.0"
+version = "3.52.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -2943,7 +2943,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-cli"
-version = "3.51.0"
+version = "3.52.0"
 dependencies = [
  "clap",
  "it-ai-crypto",
@@ -2958,7 +2958,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-crypto"
-version = "3.51.0"
+version = "3.52.0"
 dependencies = [
  "aws-lc-fips-sys",
  "aws-lc-rs",
@@ -2971,7 +2971,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-direct"
-version = "3.51.0"
+version = "3.52.0"
 dependencies = [
  "http",
  "it-ai-cap",
@@ -2989,7 +2989,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-gov"
-version = "3.51.0"
+version = "3.52.0"
 dependencies = [
  "it-ai-crypto",
  "serde_json",
@@ -2997,7 +2997,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-hc1"
-version = "3.51.0"
+version = "3.52.0"
 dependencies = [
  "it-ai-crypto",
  "rustls",
@@ -3009,7 +3009,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-mcp"
-version = "3.51.0"
+version = "3.52.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3027,7 +3027,7 @@ dependencies = [
 
 [[package]]
 name = "it-ai-p2p"
-version = "3.51.0"
+version = "3.52.0"
 dependencies = [
  "if-addrs 0.16.0",
  "it-ai-crypto",

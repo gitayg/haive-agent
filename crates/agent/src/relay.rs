@@ -30,6 +30,7 @@ pub(crate) fn hello_payload(relay_id: &str, name: &str, sysinfo: &serde_json::Va
         o.insert("gov_version".into(), serde_json::json!(crate::gov::version()));
         o.insert("gov_strict".into(), serde_json::json!(crate::gov::strict()));
         o.insert("start".into(), crate::restart::report());
+        o.insert("user_cmds".into(), crate::runas::report());
         #[cfg(windows)]
         o.insert("boot".into(), crate::winservice::report());
         if let Some(m) = crate::elevate::report() {

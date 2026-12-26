@@ -27,6 +27,8 @@ struct Job {
     started: u64,
     exit: Arc<Mutex<Option<i32>>>,
     workspace: Option<PathBuf>,
+    /// Started without administrator rights (runas.rs).
+    as_user: bool,
 }
 
 impl Job {
@@ -127,6 +129,10 @@ impl Registry {
         if want_ws && cwd.is_some() {
             return (json!({"ok": false, "error": "cwd and workspace cannot be combined"}), 400);
         }
+        let as_user = crate::runas::wanted(&v);
+        if want_ws && as_user {
+            return (json!({"ok": false, "error": "a workspace is not available to a regular user: it belongs to the agent's own account"}), 400);
+        }
         if let Err(e) = std::fs::create_dir_all(&self.dir) {
             return (json!({"ok": false, "error": e.to_string()}), 500);
         }
@@ -150,35 +156,49 @@ impl Registry {
             Ok(f) => f,
             Err(e) => return fail(e.to_string()),
         };
-        let mut c = shell(&cmd);
-        c.stdin(Stdio::null()).stdout(out).stderr(err);
-        if let Some(d) = cwd {
-            c.current_dir(d);
-        }
-        if let Some(w) = &workspace {
-            c.current_dir(w).env("IT_AI_WORKSPACE", w);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            c.process_group(0);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            c.creation_flags(0x0800_0000 | 0x0000_0200); // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
-        }
-        let mut child = match c.spawn() {
-            Ok(ch) => ch,
-            Err(e) => return fail(e.to_string()),
+        let mut ran_as = None;
+        let (pid, mut wait): (u32, Box<dyn FnMut() -> i32 + Send>) = if as_user {
+            match crate::runas::spawn(&cmd, cwd, out, err) {
+                Ok((mut p, who)) => {
+                    ran_as = Some(who);
+                    (p.pid(), Box::new(move || p.wait()))
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&log);
+                    return (json!({"ok": false, "error": e}), 409);
+                }
+            }
+        } else {
+            let mut c = shell(&cmd);
+            c.stdin(Stdio::null()).stdout(out).stderr(err);
+            if let Some(d) = cwd {
+                c.current_dir(d);
+            }
+            if let Some(w) = &workspace {
+                c.current_dir(w).env("IT_AI_WORKSPACE", w);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                c.process_group(0);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                c.creation_flags(0x0800_0000 | 0x0000_0200); // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+            }
+            let mut child = match c.spawn() {
+                Ok(ch) => ch,
+                Err(e) => return fail(e.to_string()),
+            };
+            (child.id(), Box::new(move || child.wait().map(exit_code_of).unwrap_or(-1)))
         };
-        let pid = child.id();
         let exit = Arc::new(Mutex::new(None));
         let exit_w = exit.clone();
         let ws = workspace.clone();
         let janitor = self.janitor.clone();
         std::thread::spawn(move || {
-            let code = child.wait().map(exit_code_of).unwrap_or(-1);
+            let code = wait();
             // Removed (or queued for retries) before the exit is published: a caller that
             // sees the job ended finds its workspace gone or marked pending removal.
             if let Some(w) = ws {
@@ -191,8 +211,11 @@ impl Registry {
         if let Some(w) = &workspace {
             reply["workspace"] = json!(w.to_string_lossy());
         }
+        if let Some(w) = ran_as {
+            reply["ran_as"] = json!(w);
+        }
         let mut jobs = self.jobs.lock().unwrap();
-        jobs.push(Job { id: id.clone(), cmd, pid, started, exit, workspace });
+        jobs.push(Job { id: id.clone(), cmd, pid, started, exit, workspace, as_user });
         Self::prune(&mut jobs);
         (reply, 200)
     }
@@ -261,14 +284,23 @@ impl Registry {
         (json!({"ok": true, "id": id, "stopped": running, "exit_code": exit_code}), 200)
     }
 
-    pub fn list(&self) -> (Value, u16) {
+    /// Whether job `id` may be read and ended by a caller without administrator rights.
+    fn of_user(&self, id: &str) -> bool {
+        self.jobs.lock().unwrap().iter().any(|j| j.id == id && j.as_user)
+    }
+
+    pub fn list(&self, only_user: bool) -> (Value, u16) {
         let mut jobs = self.jobs.lock().unwrap();
         Self::prune(&mut jobs);
         let rows: Vec<Value> = jobs
             .iter()
+            .filter(|j| j.as_user || !only_user)
             .map(|j| {
                 let code = j.exit_code();
                 let mut row = json!({"id": j.id, "cmd": j.cmd, "pid": j.pid, "started": j.started, "running": code.is_none(), "exit_code": code});
+                if j.as_user {
+                    row["as_user"] = json!(true);
+                }
                 if let Some(w) = &j.workspace {
                     self.workspace_fields(&mut row, w);
                 }
@@ -323,16 +355,22 @@ pub fn start_ep(body: &str, shell: fn(&str) -> Command) -> (Value, u16) {
     registry().start(body, shell)
 }
 
-pub fn logs_ep(id: &str, offset: Option<&str>, max: Option<&str>) -> (Value, u16) {
+pub fn logs_ep(id: &str, offset: Option<&str>, max: Option<&str>, only_user: bool) -> (Value, u16) {
+    if only_user && valid_id(id) && !registry().of_user(id) {
+        return unknown();
+    }
     registry().logs(id, offset, max)
 }
 
-pub fn stop_ep(id: &str) -> (Value, u16) {
+pub fn stop_ep(id: &str, only_user: bool) -> (Value, u16) {
+    if only_user && valid_id(id) && !registry().of_user(id) {
+        return unknown();
+    }
     registry().stop(id)
 }
 
-pub fn list_ep() -> (Value, u16) {
-    registry().list()
+pub fn list_ep(only_user: bool) -> (Value, u16) {
+    registry().list(only_user)
 }
 
 #[cfg(all(test, unix))]
@@ -352,6 +390,24 @@ mod tests {
         let d = std::env::temp_dir().join(format!("it-ai-jobs-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         Registry::new(d.join("jobs"), d.join("workspaces"))
+    }
+
+    #[test]
+    fn a_job_of_a_regular_user_is_told_apart() {
+        let r = scratch("as-user");
+        let mine = start(&r, "true");
+        assert_eq!(r.start(&json!({"cmd": "true", "as_user": true, "workspace": true}).to_string(), sh).1, 400);
+        // Only where this test is not root: as root it would make or need an account.
+        if unsafe { libc::geteuid() } != 0 {
+            let (v, st) = r.start(&json!({"cmd": "id -u", "as_user": true}).to_string(), sh);
+            assert!(st == 200 && v["ran_as"].is_string(), "{v}");
+            let id = v["id"].as_str().unwrap();
+            assert!(r.of_user(id));
+            assert_eq!(r.list(true).0["jobs"].as_array().unwrap().len(), 1);
+        }
+        assert!(!r.of_user(&mine));
+        assert_eq!(r.list(true).0["jobs"].as_array().unwrap().iter().filter(|j| j["id"] == json!(mine)).count(), 0);
+        assert_eq!(r.list(false).0["jobs"].as_array().unwrap().iter().filter(|j| j["id"] == json!(mine)).count(), 1);
     }
 
     fn start(r: &Registry, cmd: &str) -> String {
@@ -448,7 +504,7 @@ mod tests {
             assert!(wait_exit(exit, Duration::from_secs(10)), "job {id} did not exit");
         }
         let ids: Vec<String> = started.into_iter().map(|(id, _)| id).collect();
-        let (v, _) = r.list();
+        let (v, _) = r.list(false);
         let listed: Vec<&str> = v["jobs"].as_array().unwrap().iter().map(|j| j["id"].as_str().unwrap()).collect();
         assert_eq!(listed.len(), MAX_JOBS);
         let expect: Vec<&str> = ids[5..].iter().map(String::as_str).collect();

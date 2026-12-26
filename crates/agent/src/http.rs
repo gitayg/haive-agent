@@ -916,15 +916,15 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Get, "/jobs/logs") => {
             let id = query_val(&url, "id").unwrap_or_default();
             let (off, max) = (query_val(&url, "offset"), query_val(&url, "max"));
-            let (v, code) = crate::jobs::logs_ep(&id, off.as_deref(), max.as_deref());
+            let (v, code) = crate::jobs::logs_ep(&id, off.as_deref(), max.as_deref(), as_user(&url));
             json_resp(&v, code)
         }
         (Method::Post, "/jobs/stop") => {
-            let (v, code) = crate::jobs::stop_ep(&query_val(&url, "id").unwrap_or_default());
+            let (v, code) = crate::jobs::stop_ep(&query_val(&url, "id").unwrap_or_default(), as_user(&url));
             json_resp(&v, code)
         }
         (Method::Get, "/jobs/list") => {
-            let (v, code) = crate::jobs::list_ep();
+            let (v, code) = crate::jobs::list_ep(as_user(&url));
             json_resp(&v, code)
         }
         (Method::Get, "/vpn/status") => json_resp(&crate::vpn::status(), 200),
@@ -1566,6 +1566,12 @@ fn parse_ev(v: &serde_json::Value) -> Option<Ev> {
 }
 
 /// Kill a process tree by PID (used when a captured command exceeds its timeout).
+/// The caller may not act as administrator (runas.rs): it sees and ends only the jobs that were
+/// started that way.
+fn as_user(url: &str) -> bool {
+    query_val(url, "as").is_some_and(|v| v == "user")
+}
+
 fn kill_pid(id: u32) {
     #[cfg(windows)]
     let _ = std::process::Command::new("taskkill").args(["/PID", &id.to_string(), "/T", "/F"]).output();
@@ -1631,6 +1637,12 @@ fn exec_ep(body: &str, cfg: &Config) -> Resp {
     let cmd = v.get("cmd").and_then(|c| c.as_str()).unwrap_or_default().trim().to_string();
     if cmd.is_empty() {
         return json_resp(&serde_json::json!({"ok": false, "error": "empty command"}), 400);
+    }
+    if crate::runas::wanted(&v) {
+        let detach = v.get("detach").and_then(|x| x.as_bool()).unwrap_or(false);
+        let timeout = v.get("timeout").and_then(|x| x.as_u64()).unwrap_or(60).clamp(1, 300);
+        let (v, st) = crate::runas::exec(&cmd, detach, timeout);
+        return json_resp(&v, st);
     }
     // The developer-machine check and a Mac's software list, read natively on every system.
     let read = match cmd.as_str() {

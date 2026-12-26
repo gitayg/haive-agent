@@ -1196,6 +1196,28 @@ device's screen (`POST /boot-service`).
 - `--uninstall` as administrator, or **Dissolve**, removes it. Tasks made by older agents keep working as they did.
 - Tested on Windows by `.github/workflows/windows-service.yml`.
 
+## Commands as a regular user (3.52.0)
+
+`/exec` and `/jobs/start` take `"as_user": true`, which the hub (3.80.0) sets for a token whose
+commands may only run as a regular user. The agent never falls back to its own account when that
+is an administrator: it answers with the reason instead. The answer names the account (`ran_as`).
+
+| The agent runs as | The command runs as |
+|---|---|
+| a regular user | that user |
+| root, Linux | the person signed in at the screen; with nobody there, `it-ai-user`, a limited account with no password that the agent makes when it is first needed |
+| root, macOS | the person signed in at the screen; with nobody there it is refused |
+| Windows service, or an administrator | the signed-in person, without their administrator rights; with nobody signed in it is refused |
+
+On Linux `sudo`, `su` and other set-user-id programs give such a command nothing. When the agent is
+root, membership of groups such as `docker` does not count either, and none of the agent's
+environment is passed on. A background job started this way sees and ends only jobs of its kind.
+
+What it is not: a separation from the person whose account it is. The command can read and change
+that person's files and start programs in their session, so where that person can become an
+administrator without being asked (`sudo` without a password, for example), a determined program
+can use that. An account without such rights, or a server where `it-ai-user` is used, is stricter.
+
 ## Restarting the agent (3.51.0)
 
 `POST /restart` restarts the agent, not the computer. The hub (3.79.0) has it as **Restart agent…** in the Control tab.

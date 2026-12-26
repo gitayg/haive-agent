@@ -101,6 +101,8 @@ wry = "0.45"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",
+    # runas.rs: a token without its administrator rights.
+    "Win32_Security_AppLocker",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
     "Win32_System_Environment",

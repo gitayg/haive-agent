@@ -9,6 +9,8 @@ on:
     paths:
       - crates/agent/src/winservice.rs
       - crates/agent/src/winservice/**
+      - crates/agent/src/runas.rs
+      - crates/agent/src/runas/**
       - scripts/windows-service-e2e.py
       - .github/workflows/windows-service.yml
 

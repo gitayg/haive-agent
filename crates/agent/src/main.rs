@@ -40,6 +40,7 @@ mod relay_body;
 mod relay_redirect;
 mod relaycred;
 mod restart;
+mod runas;
 mod selfheal;
 mod updatecheck;
 mod updatelock;

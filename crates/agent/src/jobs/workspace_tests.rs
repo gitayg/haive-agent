@@ -51,7 +51,7 @@ fn jobs_workspace_is_cwd_and_env_then_removed_on_exit() {
     assert!(!ws.exists(), "workspace {ws:?} survived the job's exit");
     assert_eq!(v["workspace"].as_str(), ws.to_str(), "status must carry the workspace");
     assert_eq!(v["workspace_pending_removal"], false, "{v}");
-    let (l, _) = r.list();
+    let (l, _) = r.list(false);
     assert_eq!(l["jobs"][0]["workspace"].as_str(), ws.to_str(), "list must carry the workspace");
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -95,7 +95,7 @@ fn jobs_without_workspace_flag_are_unchanged() {
         assert!(l.get("workspace").is_none(), "{l}");
         assert!(l["data"].as_str().unwrap().contains("env=[]"), "{l}");
     }
-    let (l, _) = r.list();
+    let (l, _) = r.list(false);
     assert!(l["jobs"].as_array().unwrap().iter().all(|j| j.get("workspace").is_none()), "{l}");
     assert!(!base.join("workspaces").exists(), "a workspace was made without the flag");
     let _ = std::fs::remove_dir_all(&base);
@@ -141,12 +141,12 @@ fn jobs_workspace_still_in_use_is_reported_pending_then_retried_away() {
     assert!(ws.join("f").exists(), "the simulated in-use workspace is already gone");
     let (v, _) = r.logs(&id, None, None);
     assert_eq!(v["workspace_pending_removal"], true, "status must say the workspace is still pending removal: {v}");
-    let (l, _) = r.list();
+    let (l, _) = r.list(false);
     assert_eq!(l["jobs"][0]["workspace_pending_removal"], true, "list must say so too: {l}");
     assert_eq!(janitor.retry_due(Instant::now() + crate::workspace::janitor::FIRST_RETRY, &|p| r.runs_in(p)), 1);
     assert!(!ws.exists(), "the retry did not remove {ws:?}");
     assert_eq!(r.logs(&id, None, None).0["workspace_pending_removal"], false);
-    assert_eq!(r.list().0["jobs"][0]["workspace_pending_removal"], false);
+    assert_eq!(r.list(false).0["jobs"][0]["workspace_pending_removal"], false);
     let _ = std::fs::remove_dir_all(&d);
 }
 

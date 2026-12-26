@@ -159,6 +159,47 @@ def user_agent():
     return heard(is_user, 60, t)
 
 
+def as_user(c, **k):
+    st, b = ask("POST", "/exec", {"cmd": c, "as_user": True} | k)
+    try:
+        return st, json.loads(b)
+    except ValueError:
+        return st, {"raw": b[:300]}
+
+
+def regular_user():
+    """The agent is an administrator here, and a regular user's command is not."""
+    probe = pathlib.Path(r"C:\Windows\itai-probe.txt")
+    cmd(f"echo x > {probe}")
+    check("the agent itself may write to Windows' folder", probe.exists())
+    probe.unlink(missing_ok=True)
+    st, v = as_user("whoami /groups & whoami /priv & echo to-err 1>&2 & exit 7")
+    o = v.get("stdout", "")
+    admins = [l for l in o.splitlines() if "S-1-5-32-544" in l]
+    check("its command runs, with its output and exit code", st == 200 and v.get("code") == 7 and "to-err" in v.get("stderr", "") and v.get("ran_as"), (st, v))
+    check("the administrators group only denies", admins and "deny only" in admins[0], admins or o)
+    check("it runs at the ordinary level", "S-1-16-8192" in o and "S-1-16-12288" not in o, o[-900:])
+    check("no privilege of an administrator is left", not any(p in o for p in ["SeDebugPrivilege", "SeBackupPrivilege", "SeTakeOwnershipPrivilege", "SeImpersonatePrivilege", "SeLoadDriverPrivilege"]), o[-900:])
+    st, v = as_user(f"echo x > {probe}")
+    check("it may not write to Windows' folder", v.get("code") != 0 and not probe.exists(), (st, v))
+    st, v = as_user("reg add HKLM\\Software\\ItAiProbe /f")
+    check("nor to the machine's registry", v.get("code") != 0, (st, v))
+    st, v = as_user('powershell -NoProfile -Command "$x = Get-Date; 1..3 | Measure-Object -Sum | % Sum; cd ~; pwd | % Path"')
+    check("PowerShell works, in the person's own folder", v.get("code") == 0 and "6" in v.get("stdout", "") and str(pathlib.Path.home()) in v.get("stdout", ""), (st, v))
+    t = time.time()
+    st, v = as_user("ping -n 60 127.0.0.1", timeout=3)
+    check("a long one is ended", v.get("timed_out") is True and time.time() - t < 20, (st, v))
+    check("with what it started", "PING.EXE" not in run("tasklist").upper())
+    st, b = ask("POST", "/jobs/start", {"cmd": "whoami /groups", "as_user": True})
+    j = json.loads(b)
+    time.sleep(3)
+    log = json.loads(ask("GET", f"/jobs/logs?id={j.get('id')}&as=user")[1])
+    check("a background job too", st == 200 and j.get("ran_as") and log.get("exit_code") == 0 and "deny only" in log.get("data", ""), (j, log))
+    j2 = json.loads(ask("POST", "/jobs/start", {"cmd": "whoami"})[1])
+    mine = json.loads(ask("GET", "/jobs/list?as=user")[1])["jobs"]
+    check("and it does not see the agent's own", [x["id"] for x in mine] == [j.get("id")] and ask("GET", f"/jobs/logs?id={j2['id']}&as=user")[0] == 404, mine)
+
+
 def restart(who, want):
     v = heard(who, 30)[0]
     st, b = ask("GET", "/restart")
@@ -191,6 +232,8 @@ try:
     check("it says it is an administrator here", v and v["boot"]["admin"] is True, v and v.get("boot"))
     time.sleep(12)
     restart(is_user, ("signin", False, None))
+    print("== commands as a regular user")
+    regular_user()
     time.sleep(12)
     cred = (HOME / ".it-ai" / "relay.cred").read_text()
     deaf_to_service = True
@@ -217,6 +260,9 @@ try:
     a = agents()
     check("one agent runs, from Program Files, in session 0", len(a) == 1 and a[0][1].lower() == str(PROGRAM).lower() and a[0][2] == "0", a)
     check("it is SYSTEM", cmd("whoami").lower() == r"nt authority\system", cmd("whoami"))
+    st, r = as_user("whoami /groups")
+    print("      as a regular user:", st, {k: str(x)[:200] for k, x in r.items()}, v and v.get("user_cmds"))
+    check("a regular user's command is refused with nobody signed in, or runs as the person who is, never as SYSTEM", (st == 409 and "signed in" in r.get("error", "")) or (r.get("code") == 0 and "S-1-16-8192" in r["stdout"] and "S-1-16-16384" not in r["stdout"]), (st, r))
     q = run("sc", "qc", "IT-AI")
     check("Windows starts it with the computer", "AUTO_START" in q and "LocalSystem" in q and '"C:\\Program Files\\IT-AI\\it-ai.exe" --service-run' in q, q)
     check("no autostart and no second credential are left", not run_value() and not (HOME / ".it-ai" / "relay.cred").exists())
