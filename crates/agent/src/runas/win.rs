@@ -9,7 +9,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
 use windows_sys::Win32::Security::AppLocker::{SaferCloseLevel, SaferComputeTokenFromLevel, SaferCreateLevel, SAFER_LEVELID_NORMALUSER, SAFER_LEVEL_OPEN, SAFER_SCOPEID_USER};
 use windows_sys::Win32::Security::{
-    CreateWellKnownSid, GetTokenInformation, LookupAccountSidW, SetTokenInformation, TokenElevation, TokenIntegrityLevel, TokenUser, WinMediumLabelSid, SAFER_LEVEL_HANDLE, SID_AND_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL,
+    CheckTokenMembership, CreateWellKnownSid, DuplicateTokenEx, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, SecurityIdentification, TokenImpersonation, WinBuiltinAdministratorsSid, LookupAccountSidW, SetTokenInformation, TokenElevation, TokenIntegrityLevel, TokenUser, WinMediumLabelSid, SAFER_LEVEL_HANDLE, SID_AND_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL,
     TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
@@ -21,6 +21,8 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
 
 const SE_GROUP_INTEGRITY: u32 = 0x20;
+/// The integrity level of an ordinary program.
+const MEDIUM: u32 = 0x2000;
 
 struct Token(HANDLE);
 impl Drop for Token {
@@ -74,6 +76,32 @@ fn elevated(t: &Token) -> bool {
     ok == 0 || e.TokenIsElevated != 0
 }
 
+/// Whether `t` has an administrator's rights: a member of Administrators for more than denials, or
+/// above the ordinary integrity level. (Windows goes on calling a lowered token "elevated".) Not
+/// knowing counts as yes.
+fn administrator(t: &Token) -> bool {
+    let mut copy: HANDLE = null_mut();
+    if unsafe { DuplicateTokenEx(t.0, TOKEN_QUERY, null(), SecurityIdentification, TokenImpersonation, &mut copy) } == 0 {
+        return true;
+    }
+    let copy = Token(copy);
+    let mut sid = [0u64; 9];
+    let mut n = std::mem::size_of_val(&sid) as u32;
+    let mut member = 1;
+    let mut label = [0u64; 16];
+    unsafe {
+        if CreateWellKnownSid(WinBuiltinAdministratorsSid, null_mut(), sid.as_mut_ptr().cast(), &mut n) == 0 || CheckTokenMembership(copy.0, sid.as_mut_ptr().cast(), &mut member) == 0 || member != 0 {
+            return true;
+        }
+        if GetTokenInformation(t.0, TokenIntegrityLevel, label.as_mut_ptr().cast(), std::mem::size_of_val(&label) as u32, &mut n) == 0 {
+            return true;
+        }
+        let l = (*(label.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
+        let last = *GetSidSubAuthorityCount(l) as u32 - 1;
+        *GetSidSubAuthority(l, last) > MEDIUM
+    }
+}
+
 /// `t` without its administrator rights: the Administrators group only denies, the privileges
 /// are gone, and the integrity level is that of an ordinary program.
 fn lowered(t: &Token) -> Result<Token, String> {
@@ -100,7 +128,7 @@ fn lowered(t: &Token) -> Result<Token, String> {
             return Err(os_err("could not lower the integrity level"));
         }
     }
-    if elevated(&out) {
+    if administrator(&out) {
         return Err("the administrator rights could not be taken away".into());
     }
     Ok(out)
@@ -128,11 +156,11 @@ fn token() -> Result<(Option<Token>, String), String> {
     if crate::winsession::is_session0() {
         let t = signed_in()?;
         let who = name(&t);
-        return Ok((Some(if elevated(&t) { lowered(&t)? } else { t }), who));
+        return Ok((Some(if elevated(&t) || administrator(&t) { lowered(&t)? } else { t }), who));
     }
     let t = own()?;
     let who = name(&t);
-    Ok((if elevated(&t) { Some(lowered(&t)?) } else { None }, who))
+    Ok((if elevated(&t) || administrator(&t) { Some(lowered(&t)?) } else { None }, who))
 }
 
 pub(super) fn who() -> Result<String, String> {

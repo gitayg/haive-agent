@@ -261,7 +261,7 @@ try:
     check("one agent runs, from Program Files, in session 0", len(a) == 1 and a[0][1].lower() == str(PROGRAM).lower() and a[0][2] == "0", a)
     check("it is SYSTEM", cmd("whoami").lower() == r"nt authority\system", cmd("whoami"))
     st, r = as_user("whoami /groups")
-    print("      as a regular user:", st, {k: str(x)[:200] for k, x in r.items()}, v and v.get("user_cmds"))
+    print("      as a regular user:", st, {k: str(x)[:200] for k, x in r.items()}, v and v.get("user_cmds"), [l.strip() for l in r.get("stdout", "").splitlines() if "544" in l or "Label" in l])
     check("a regular user's command is refused with nobody signed in, or runs as the person who is, never as SYSTEM", (st == 409 and "signed in" in r.get("error", "")) or (r.get("code") == 0 and "S-1-16-8192" in r["stdout"] and "S-1-16-16384" not in r["stdout"]), (st, r))
     q = run("sc", "qc", "IT-AI")
     check("Windows starts it with the computer", "AUTO_START" in q and "LocalSystem" in q and '"C:\\Program Files\\IT-AI\\it-ai.exe" --service-run' in q, q)

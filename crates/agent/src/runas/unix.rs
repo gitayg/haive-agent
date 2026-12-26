@@ -71,7 +71,7 @@ fn limited(make: bool) -> Result<Account, String> {
         return Ok(Account { name: LIMITED.into(), uid: 1, gid: 1, home: String::new() });
     }
     let o = Command::new("useradd")
-        .args(["--system", "--user-group", "--create-home", "--home-dir", "/var/lib/it-ai-user", "--shell", "/usr/sbin/nologin", "--comment", "IT-AI: commands without administrator rights", LIMITED])
+        .args(["--system", "--user-group", "--create-home", "--home-dir", "/var/lib/it-ai-user", "--shell", "/usr/sbin/nologin", "--comment", "IT-AI commands without administrator rights", LIMITED])
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("nobody is signed in on this device, and the limited account {LIMITED} could not be made: useradd: {e}"))?;
