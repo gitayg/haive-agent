@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HaiveKVM</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <span class="brand">Haive<b>KVM</b></span>
+  <span id="status" class="status">connecting…</span>
+  <span class="spacer"></span>
+  <button id="btnAbs"  class="on" title="Absolute pointer (cursor maps 1:1)">Absolute</button>
+  <button id="btnRel"  title="Relative pointer (games / locked cursor)">Relative</button>
+  <button id="btnKbd"  title="Grab keyboard">Keyboard</button>
+  <button id="btnCAD"  title="Send Ctrl+Alt+Del">Ctrl-Alt-Del</button>
+  <button id="btnMedia" title="Virtual media / file transfer">Media ▾</button>
+  <button id="btnFull" title="Fullscreen">⛶</button>
+</header>
+
+<main id="stage">
+  <img id="video" alt="waiting for video…" draggable="false">
+  <div id="novideo" class="novideo">No video. Check the HDMI cable and that the target is powered.
+    <button id="btnRetry">Retry</button></div>
+</main>
+
+<section id="media" class="panel hidden">
+  <h3>Virtual media &amp; file transfer</h3>
+  <div class="row"><b id="mstat">—</b> <button id="btnEject">Eject</button></div>
+  <div class="row">
+    <label>Attach image:</label>
+    <select id="mlist"></select>
+    <label><input type="checkbox" id="mwrite"> writable</label>
+    <button id="btnAttach">Attach</button>
+  </div>
+  <div class="row">
+    <label>Upload ISO/image:</label>
+    <input type="file" id="fupload">
+    <button id="btnUpload">Upload</button>
+  </div>
+  <div class="row">
+    <label>Drop files as a USB drive:</label>
+    <input type="file" id="fdrop" multiple>
+    <button id="btnDrop">Send to target</button>
+  </div>
+  <p class="hint">Live two-way transfer also runs over the USB-ethernet share (usb0) without the single-writer limit.</p>
+</section>
+
+<script src="/app.js"></script>
+</body>
+</html>

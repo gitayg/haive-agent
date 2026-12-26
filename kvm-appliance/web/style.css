@@ -1,0 +1,30 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #0b0e14; color: #dfe6f0;
+  font: 14px/1.4 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+header { display: flex; align-items: center; gap: 8px; padding: 8px 12px;
+  background: #121722; border-bottom: 1px solid #1e2636; position: sticky; top: 0; z-index: 10; }
+.brand { font-size: 16px; letter-spacing: .3px; } .brand b { color: #5aa0ff; }
+.spacer { flex: 1; }
+.status { font-size: 12px; color: #8b97ab; padding: 2px 8px; border-radius: 6px; background: #0e1420; }
+.status.ok { color: #51d88a; }
+header button { background: #1b2434; color: #cdd6e4; border: 1px solid #2a3650;
+  border-radius: 7px; padding: 6px 10px; cursor: pointer; font-size: 13px; }
+header button:hover { background: #243150; }
+header button.on { background: #2b6fff; border-color: #2b6fff; color: #fff; }
+#stage { position: relative; display: flex; align-items: center; justify-content: center;
+  height: calc(100vh - 49px); overflow: hidden; cursor: crosshair; }
+#video { max-width: 100%; max-height: 100%; image-rendering: auto; user-select: none; }
+.novideo { position: absolute; color: #8b97ab; text-align: center; }
+.novideo.hidden { display: none; }
+.novideo button { margin-left: 10px; }
+.panel { position: fixed; right: 12px; top: 58px; width: 420px; max-width: 92vw;
+  background: #121722; border: 1px solid #243150; border-radius: 10px; padding: 14px 16px;
+  box-shadow: 0 12px 40px rgba(0,0,0,.5); z-index: 20; }
+.panel.hidden { display: none; }
+.panel h3 { margin: 0 0 10px; font-size: 14px; }
+.panel .row { display: flex; align-items: center; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
+.panel button { background: #2b6fff; color: #fff; border: 0; border-radius: 7px; padding: 6px 12px; cursor: pointer; }
+.panel button#btnEject { background: #3a2330; color: #ffb4b4; }
+.panel select, .panel input[type=file] { background: #0e1420; color: #dfe6f0;
+  border: 1px solid #243150; border-radius: 6px; padding: 5px; max-width: 220px; }
+.hint { color: #8b97ab; font-size: 12px; margin: 8px 0 0; }

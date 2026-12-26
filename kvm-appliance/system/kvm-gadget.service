@@ -1,0 +1,16 @@
+[Unit]
+Description=HaiveKVM USB composite gadget (HID + mass-storage + NCM)
+After=sys-kernel-config.mount systemd-modules-load.service
+Wants=sys-kernel-config.mount
+Before=kvm-gateway.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/kvm/gadget.env
+ExecStart=/opt/kvm/system/usb-gadget.sh up
+ExecStart=-/opt/kvm/system/usb-net.sh up
+ExecStop=/opt/kvm/system/usb-gadget.sh down
+
+[Install]
+WantedBy=multi-user.target

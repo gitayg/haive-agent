@@ -1,0 +1,203 @@
+# HaiveKVM gateway HTTP/WS server (aiohttp).
+#   GET  /                     web UI
+#   GET  /stream               MJPEG video (reverse-proxied from ustreamer)
+#   WS   /ws/hid               keyboard + mouse events -> USB HID gadget
+#   GET  /api/health|/api/video|/api/media
+#   POST /api/video/start|stop
+#   POST /api/media/attach|eject|upload|drop
+from __future__ import annotations
+import json
+import os
+import tempfile
+
+import aiohttp
+from aiohttp import web
+
+from . import config, media
+from .hid import HID
+from .video import Video
+
+WEB_DIR = os.environ.get("KVM_WEB_DIR", "/opt/kvm/web")
+
+
+def _authed(request: web.Request) -> bool:
+    if not config.AUTH_TOKEN:
+        return True
+    tok = (request.headers.get("X-KVM-Token")
+           or request.query.get("token")
+           or request.cookies.get("kvm_token", ""))
+    return tok == config.AUTH_TOKEN
+
+
+@web.middleware
+async def auth_mw(request: web.Request, handler):
+    # UI shell and static assets load before the token cookie is set; the stream
+    # and all control endpoints are gated.
+    open_paths = ("/", "/app.js", "/style.css", "/favicon.ico", "/api/health")
+    if request.path in open_paths or _authed(request):
+        return await handler(request)
+    return web.json_response({"error": "unauthorized"}, status=401)
+
+
+async def index(request):
+    return web.FileResponse(os.path.join(WEB_DIR, "index.html"))
+
+
+async def stream(request):
+    """Reverse-proxy ustreamer's multipart MJPEG so everything is one port."""
+    url = f"http://127.0.0.1:{config.USTREAMER_PORT}/stream"
+    try:
+        session = request.app["http"]
+        async with session.get(url) as upstream:
+            resp = web.StreamResponse(status=upstream.status,
+                                      headers={"Content-Type": upstream.headers.get(
+                                          "Content-Type", "multipart/x-mixed-replace")})
+            await resp.prepare(request)
+            async for chunk in upstream.content.iter_chunked(32768):
+                await resp.write(chunk)
+            return resp
+    except aiohttp.ClientError:
+        return web.Response(status=503, text="video not ready")
+
+
+async def ws_hid(request):
+    ws = web.WebSocketResponse(heartbeat=20)
+    await ws.prepare(request)
+    hid: HID = request.app["hid"]
+    async for msg in ws:
+        if msg.type == aiohttp.WSMsgType.TEXT:
+            try:
+                hid.handle(json.loads(msg.data))
+            except (ValueError, KeyError):
+                pass
+        elif msg.type == aiohttp.WSMsgType.ERROR:
+            break
+    hid.kbd.release_all()
+    return ws
+
+
+async def health(request):
+    return web.json_response({"ok": True, "service": "haive-kvm",
+                              "video": request.app["video"].info(),
+                              "media": media.status()})
+
+
+async def video_info(request):
+    return web.json_response(request.app["video"].info())
+
+
+async def video_ctl(request):
+    v: Video = request.app["video"]
+    if request.match_info["action"] == "start":
+        v.start()
+    else:
+        v.stop()
+    return web.json_response(v.info())
+
+
+async def media_info(request):
+    return web.json_response({"status": media.status(), "library": media.list_media()})
+
+
+async def media_attach(request):
+    body = await request.json()
+    name = body.get("name", "")
+    try:
+        st = media.attach_writable(name) if body.get("writable") else media.attach_iso(name)
+        return web.json_response(st)
+    except FileNotFoundError:
+        return web.json_response({"error": "no such media"}, status=404)
+
+
+async def media_eject(request):
+    return web.json_response(media.eject())
+
+
+async def media_upload(request):
+    reader = await request.multipart()
+    field = await reader.next()
+    if field is None or not field.filename:
+        return web.json_response({"error": "no file"}, status=400)
+    fd, tmp = tempfile.mkstemp(dir=config.MEDIA_DIR)
+    size = 0
+    with os.fdopen(fd, "wb") as f:
+        while True:
+            chunk = await field.read_chunk(1 << 20)
+            if not chunk:
+                break
+            size += len(chunk)
+            f.write(chunk)
+    info = media.import_upload(tmp, field.filename)
+    return web.json_response({"uploaded": info, "bytes": size})
+
+
+async def media_drop(request):
+    """Upload one or more files into a fresh writable virtual drive, then attach."""
+    reader = await request.multipart()
+    tmps: list[str] = []
+    try:
+        async for field in _iter_fields(reader):
+            if not field.filename:
+                continue
+            fd, tmp = tempfile.mkstemp(dir=config.MEDIA_DIR)
+            with os.fdopen(fd, "wb") as f:
+                while True:
+                    chunk = await field.read_chunk(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            tmps.append(tmp)
+        if not tmps:
+            return web.json_response({"error": "no files"}, status=400)
+        st = media.drop_files("transfer.img", tmps, size_mb=1024)
+        return web.json_response(st)
+    finally:
+        for t in tmps:
+            try:
+                os.unlink(t)
+            except OSError:
+                pass
+
+
+async def _iter_fields(reader):
+    while True:
+        field = await reader.next()
+        if field is None:
+            break
+        yield field
+
+
+async def _on_startup(app):
+    os.makedirs(config.MEDIA_DIR, exist_ok=True)
+    os.makedirs(config.SHARE_DIR, exist_ok=True)
+    app["http"] = aiohttp.ClientSession()
+    import threading
+    threading.Thread(target=app["video"].supervise, daemon=True).start()
+
+
+async def _on_cleanup(app):
+    await app["http"].close()
+    app["video"].stop()
+
+
+def build_app() -> web.Application:
+    app = web.Application(middlewares=[auth_mw], client_max_size=8 << 30)
+    app["hid"] = HID()
+    app["video"] = Video()
+    app.add_routes([
+        web.get("/", index),
+        web.get("/stream", stream),
+        web.get("/ws/hid", ws_hid),
+        web.get("/api/health", health),
+        web.get("/api/video", video_info),
+        web.post("/api/video/{action}", video_ctl),
+        web.get("/api/media", media_info),
+        web.post("/api/media/attach", media_attach),
+        web.post("/api/media/eject", media_eject),
+        web.post("/api/media/upload", media_upload),
+        web.post("/api/media/drop", media_drop),
+    ])
+    app.router.add_static("/", WEB_DIR, show_index=False)
+    app.on_startup.append(_on_startup)
+    app.on_cleanup.append(_on_cleanup)
+    return app

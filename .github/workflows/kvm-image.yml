@@ -1,0 +1,67 @@
+name: kvm-image
+
+# Builds the HaiveKVM Orange Pi 5 Plus appliance image and uploads a flashable
+# .img.xz. Manual (heavy build); also runs when a kvm-v* tag is pushed.
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Base RK3588 image (.img.xz) to customize"
+        required: false
+        default: ""
+  push:
+    tags: ["kvm-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+                      /usr/local/share/boost /usr/share/swift || true
+          df -h /
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-user-static binfmt-support parted dosfstools mtools \
+            e2fsprogs rsync xz-utils curl util-linux
+
+      - name: Build appliance image
+        env:
+          BASE_URL: ${{ inputs.base_url }}
+        run: |
+          cd kvm-appliance/image
+          sudo -E BASE_URL="${BASE_URL:-}" bash build.sh
+          ls -lh build/*.img.xz
+
+      - name: Checksums
+        run: |
+          cd kvm-appliance/image/build
+          sha256sum *.img.xz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: haive-kvm-orangepi5plus
+          path: |
+            kvm-appliance/image/build/*.img.xz
+            kvm-appliance/image/build/SHA256SUMS
+          retention-days: 14
+
+      - name: Attach to release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/kvm-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            kvm-appliance/image/build/*.img.xz
+            kvm-appliance/image/build/SHA256SUMS

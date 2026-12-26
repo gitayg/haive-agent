@@ -1,0 +1,25 @@
+# apt packages installed into the appliance rootfs.
+# gateway runtime
+python3
+python3-venv
+python3-pip
+# virtual media (mtools => build/populate FAT images without mounting)
+mtools
+dosfstools
+# USB-ethernet share
+dnsmasq-base
+ethtool
+# video capture tooling + ustreamer build deps
+v4l-utils
+build-essential
+git
+pkg-config
+libevent-dev
+libjpeg-dev
+libbsd-dev
+libv4l-dev
+# optional low-latency H.264/WebRTC path (Rockchip MPP via GStreamer)
+gstreamer1.0-tools
+gstreamer1.0-plugins-base
+gstreamer1.0-plugins-good
+gstreamer1.0-plugins-bad
