@@ -62,6 +62,11 @@ const ACCOUNTS_LINUX: &str = r#"getent group sudo wheel 2>/dev/null | awk -F: '{
 /// and permission bits only, never contents. `.pub` keys are skipped.
 const EXPOSED_UNIX: &str = r#"for f in $HOME/.ssh/id_rsa $HOME/.ssh/id_ed25519 $HOME/.ssh/id_ecdsa $HOME/.ssh/id_dsa $HOME/.aws/credentials $HOME/.kube/config $HOME/.docker/config.json; do [ -f "$f" ] && echo "key: $f (mode $(stat -c '%a' "$f" 2>/dev/null || stat -f '%Lp' "$f" 2>/dev/null))"; done; find $HOME -maxdepth 3 -type f -name '*.env' 2>/dev/null | head -20 | sed 's/^/env: /'"#;
 
+/// #39: expiry of the device's own service/identity certificates — label and the
+/// notAfter date, never key material. Scans the usual service-cert locations (Let's
+/// Encrypt, nginx/apache) with openssl, deliberately NOT the system CA trust store.
+const CERTS_UNIX: &str = r#"found=0; for f in /etc/letsencrypt/live/*/cert.pem /etc/letsencrypt/live/*/fullchain.pem /etc/ssl/private/*.pem /etc/nginx/ssl/*.crt /etc/nginx/ssl/*.pem /etc/apache2/ssl/*.crt /usr/local/etc/nginx/ssl/*.crt /usr/local/etc/ssl/*.crt; do [ -f "$f" ] || continue; e=$(openssl x509 -enddate -noout -in "$f" 2>/dev/null | cut -d= -f2); [ -n "$e" ] && { echo "cert: $f | expires $e"; found=1; }; done; [ "$found" = 0 ] && echo 'no service certificates found'"#;
+
 /// The (section, command) set for this OS. Mirrors the hub's manual reports.
 fn commands() -> Vec<(&'static str, String)> {
     match std::env::consts::OS {
@@ -83,6 +88,7 @@ fn commands() -> Vec<(&'static str, String)> {
             ("containers", "docker ps -a 2>nul || podman ps -a 2>nul || echo no docker/podman".into()),
             ("recovery_key", ps("try { (Get-BitLockerVolume).KeyProtector | Select-Object VolumeType,KeyProtectorType | Format-Table -Auto } catch { 'BitLocker not available' }")),
             ("ai_mcp", ps("@('claude','cursor','code','ollama') | ForEach-Object { if (Get-Command $_ -ErrorAction SilentlyContinue) { 'cli: ' + $_ } }; Get-ChildItem -Path $env:APPDATA,$env:USERPROFILE -Recurse -Depth 3 -Include *mcp*,claude_desktop_config.json -ErrorAction SilentlyContinue | Select-Object -First 20 -ExpandProperty FullName")),
+            ("certs", ps("Get-ChildItem Cert:\\LocalMachine\\My,Cert:\\CurrentUser\\My -ErrorAction SilentlyContinue | ForEach-Object { 'cert: ' + $_.Subject + ' | expires ' + $_.NotAfter.ToString('yyyy-MM-dd') }; if (-not (Get-ChildItem Cert:\\LocalMachine\\My -ErrorAction SilentlyContinue)) { 'no personal certificates found' }")),
             ("accounts", ps("try { Get-LocalGroupMember -Group Administrators -ErrorAction Stop | ForEach-Object { 'admin:' + $_.Name } } catch { net localgroup administrators }; try { Get-LocalUser -ErrorAction Stop | ForEach-Object { 'user:' + $_.Name } } catch { }")),
             ("exposed_keys", ps("$ssh = $env:USERPROFILE + '/.ssh'; if (Test-Path $ssh) { Get-ChildItem $ssh -ErrorAction SilentlyContinue | Where-Object { ($_.Name -notlike '*.pub') -and ($_.Name -like 'id_*' -or $_.Name -like '*.pem' -or $_.Name -like '*.ppk') } | ForEach-Object { 'sshkey: ' + $_.FullName } }; foreach ($p in @('/.aws/credentials','/.docker/config.json','/.kube/config')) { $f = $env:USERPROFILE + $p; if (Test-Path $f) { 'cred: ' + $f } }")),
         ],
@@ -103,6 +109,7 @@ fn commands() -> Vec<(&'static str, String)> {
             ("containers", "docker ps -a 2>/dev/null || podman ps -a 2>/dev/null || echo 'no docker/podman'".into()),
             ("recovery_key", "echo personal:; fdesetup haspersonalrecoverykey 2>/dev/null; echo institutional:; fdesetup hasinstitutionalrecoverykey 2>/dev/null".into()),
             ("ai_mcp", "ls -1 $HOME/.claude.json $HOME/.cursor/mcp.json 2>/dev/null; find $HOME/Library/Application\\ Support -maxdepth 3 -iname '*mcp*' 2>/dev/null | head -20; for c in claude cursor code codeium ollama; do command -v $c >/dev/null 2>&1 && echo cli:$c; done".into()),
+            ("certs", CERTS_UNIX.into()),
             ("accounts", ACCOUNTS_MAC.into()),
             ("exposed_keys", EXPOSED_UNIX.into()),
         ],
@@ -123,6 +130,7 @@ fn commands() -> Vec<(&'static str, String)> {
             ("containers", "docker ps -a 2>/dev/null || podman ps -a 2>/dev/null || echo 'no docker/podman'".into()),
             ("recovery_key", "echo 'LUKS devices:'; lsblk -o NAME,FSTYPE -nr 2>/dev/null | awk '$2 ~ /crypto_LUKS/{print $1}'; echo '(recovery via LUKS key slots; no key material shown)'".into()),
             ("ai_mcp", "ls -1 $HOME/.claude.json $HOME/.cursor/mcp.json $HOME/.config/Claude/claude_desktop_config.json 2>/dev/null; find $HOME/.config -maxdepth 4 -iname '*mcp*' 2>/dev/null | head -20; for c in claude cursor code codeium ollama; do command -v $c >/dev/null 2>&1 && echo cli:$c; done".into()),
+            ("certs", CERTS_UNIX.into()),
             ("accounts", ACCOUNTS_LINUX.into()),
             ("exposed_keys", EXPOSED_UNIX.into()),
         ],
