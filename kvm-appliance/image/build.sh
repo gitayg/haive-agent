@@ -70,7 +70,10 @@ chmod +x "$MNT"/opt/kvm/system/*.sh "$MNT"/opt/kvm/image/customize-rootfs.sh
 # qemu for aarch64 chroot
 cp "$(command -v qemu-aarch64-static)" "$MNT/usr/bin/"
 for d in proc sys dev dev/pts; do mount --bind "/$d" "$MNT/$d"; done
-cp /etc/resolv.conf "$MNT/etc/resolv.conf" || true
+# The host uses a systemd-resolved stub (127.0.0.53) that is unreachable inside
+# the chroot; give the chroot real resolvers so apt can fetch.
+rm -f "$MNT/etc/resolv.conf"
+printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' > "$MNT/etc/resolv.conf"
 
 chroot "$MNT" /usr/bin/qemu-aarch64-static /bin/bash /opt/kvm/image/customize-rootfs.sh
 

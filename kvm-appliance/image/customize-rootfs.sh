@@ -5,8 +5,9 @@ set -euxo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 PKGS="$(grep -vE '^\s*#|^\s*$' /opt/kvm/image/packages.txt | tr '\n' ' ')"
-apt-get update
-apt-get install -y --no-install-recommends $PKGS
+APT_OPTS="-o Acquire::Retries=5 -o Acquire::http::Timeout=30"
+apt-get $APT_OPTS update
+apt-get $APT_OPTS install -y --no-install-recommends $PKGS
 apt-get clean
 
 # --- ustreamer (HDMI-RX / UVC -> MJPEG) built from source, pinned ---
