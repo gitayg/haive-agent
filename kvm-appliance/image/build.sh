@@ -84,4 +84,7 @@ rm -f "$MNT/usr/bin/qemu-aarch64-static"
 umount -R "$MNT"; trap - EXIT; losetup -d "$LOOP"
 
 xz -T0 -f -k "$OUT"
+( cd "$(dirname "$OUT")" && sha256sum "$(basename "$OUT").xz" > SHA256SUMS )
+chmod 0644 "$OUT.xz" "$(dirname "$OUT")/SHA256SUMS"
 echo "built: $OUT  (+ $OUT.xz)"
+cat "$(dirname "$OUT")/SHA256SUMS"

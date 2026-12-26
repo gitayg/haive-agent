@@ -49,11 +49,12 @@ jobs:
           sudo -E BASE_URL="${BASE_URL:-}" bash build.sh
           ls -lh build/*.img.xz
 
-      - name: Checksums
+      - name: Prepare artifacts
         run: |
-          cd kvm-appliance/image/build
-          sha256sum *.img.xz > SHA256SUMS
-          cat SHA256SUMS
+          # build.sh runs as root and writes SHA256SUMS; take ownership so the
+          # upload step (non-root) can read the files.
+          sudo chown -R "$(id -u):$(id -g)" kvm-appliance/image/build
+          cat kvm-appliance/image/build/SHA256SUMS
 
       - name: Upload image artifact
         uses: actions/upload-artifact@v4
