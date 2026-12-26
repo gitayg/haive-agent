@@ -21,29 +21,43 @@ mkdir -p "$WORK"
 cd "$WORK"
 
 need() { command -v "$1" >/dev/null || { echo "missing tool: $1" >&2; exit 1; }; }
-for t in qemu-aarch64-static xz losetup parted mkfs.ext4 rsync curl; do need "$t"; done
+for t in qemu-aarch64-static xz losetup parted sgdisk e2fsck resize2fs rsync curl partprobe; do need "$t"; done
 
 base_xz="base.img.xz"; base_img="base.img"
 [ -f "$base_xz" ] || curl -fL "$BASE_URL" -o "$base_xz"
 [ -f "$base_img" ] || { xz -dkc "$base_xz" > "$base_img.tmp" && mv "$base_img.tmp" "$base_img"; }
 
-# Grow the image file and the last (root) partition.
+# Grow the image file, then the last (root) partition.
 cp --reflink=auto "$base_img" "$OUT"
 truncate -s "+${GROW_MB}M" "$OUT"
-LOOP="$(losetup --find --show --partscan "$OUT")"
-trap 'set +e; umount -R "$MNT" 2>/dev/null; losetup -d "$LOOP" 2>/dev/null' EXIT
-ROOTPART="$(lsblk -ln -o NAME,FSTYPE "$LOOP" | awk '$2=="ext4"{print $1}' | tail -n1)"
-ROOTNUM="${ROOTPART##*p}"
-parted -s "$LOOP" resizepart "$ROOTNUM" 100%
-partprobe "$LOOP" || true
-e2fsck -fy "/dev/${ROOTPART}" || true
-resize2fs "/dev/${ROOTPART}"
 
 MNT="$WORK/mnt"; mkdir -p "$MNT"
-mount "/dev/${ROOTPART}" "$MNT"
-# boot partition (if separate) for extlinux/DT overlays
-BOOTPART="$(lsblk -ln -o NAME,FSTYPE "$LOOP" | awk '$2=="vfat"{print $1}' | head -n1)"
-[ -n "${BOOTPART:-}" ] && { mkdir -p "$MNT/boot/firmware"; mount "/dev/${BOOTPART}" "$MNT/boot/firmware" || true; }
+LOOP="$(losetup --find --show --partscan "$OUT")"
+trap 'set +e; umount -R "$MNT" 2>/dev/null; losetup -d "$LOOP" 2>/dev/null' EXIT
+
+# After enlarging, the GPT backup header is mid-disk; move it to the new end so
+# partition tools will extend the last partition. (-e, non-interactive.)
+sgdisk -e "$LOOP"
+partprobe "$LOOP" || true; sleep 2
+
+# Rootfs is the LAST GPT partition (Rockchip keeps u-boot at raw offsets and the
+# ext4 root last so it can grow). Resolve it from the partition table, not lsblk.
+LASTNUM="$(parted -ms "$LOOP" print 2>/dev/null | tail -n1 | cut -d: -f1)"
+[ -n "$LASTNUM" ] || { echo "could not find root partition" >&2; exit 1; }
+parted -s "$LOOP" resizepart "$LASTNUM" 100%
+partprobe "$LOOP" || true; sleep 2
+
+ROOTDEV="/dev/$(basename "$LOOP")p${LASTNUM}"
+e2fsck -fy "$ROOTDEV" || true
+resize2fs "$ROOTDEV"
+mount "$ROOTDEV" "$MNT"
+
+# Optional boot/firmware partition (first partition, vfat or ext4) — best effort.
+BOOTNUM="$(parted -ms "$LOOP" print 2>/dev/null | awk -F: -v last="$LASTNUM" 'NR>1 && $1!=last {print $1; exit}')"
+if [ -n "${BOOTNUM:-}" ]; then
+  mkdir -p "$MNT/boot/firmware"
+  mount "/dev/$(basename "$LOOP")p${BOOTNUM}" "$MNT/boot/firmware" 2>/dev/null || true
+fi
 
 # --- stage our tree into the rootfs ---
 mkdir -p "$MNT/opt/kvm"

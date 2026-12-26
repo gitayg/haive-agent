@@ -35,7 +35,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            qemu-user-static binfmt-support parted dosfstools mtools \
+            qemu-user-static binfmt-support parted gdisk dosfstools mtools \
             e2fsprogs rsync xz-utils curl util-linux
           # Ensure the aarch64 binfmt handler is active for the chroot.
           sudo update-binfmts --enable qemu-aarch64 2>/dev/null || true
