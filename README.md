@@ -1196,6 +1196,17 @@ device's screen (`POST /boot-service`).
 - `--uninstall` as administrator, or **Dissolve**, removes it. Tasks made by older agents keep working as they did.
 - Tested on Windows by `.github/workflows/windows-service.yml`.
 
+## Restarting the agent (3.51.0)
+
+`POST /restart` restarts the agent, not the computer. The hub (3.79.0) has it as **Restart agent…** in the Control tab.
+The agent starts its own replacement, so it comes back however it was installed. It first runs its program with
+`--version`; when that fails it refuses, says why, and keeps running.
+
+`GET /restart`, and `start` in the hello, say what would start it again: `after_boot` is `boot`, `signin` (someone has
+to sign in first) or `never`; `watched` is whether a service manager starts it again when it ends. The hub warns from
+these before it restarts the agent or the computer. Linux is asked through systemd (`is-enabled`, the unit's main
+process), so an agent run by a unit of another name counts. A container's own restart policy cannot be seen from inside.
+
 ## An update that never ended (3.49.1)
 
 A relay agent compares its own binary with the hub's every two minutes and updates itself, with no approval. That

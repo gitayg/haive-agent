@@ -55,6 +55,17 @@ pub fn is_running() -> bool {
     service(SERVICE_QUERY_STATUS).and_then(|s| state(&s)).is_ok_and(|s| s == SERVICE_RUNNING)
 }
 
+/// Whether it is set to start by itself; someone may have changed that in Windows.
+pub fn starts_with_windows() -> bool {
+    let Ok(s) = service(SERVICE_QUERY_CONFIG) else { return false };
+    let mut buf = vec![0u64; 1024];
+    let mut need = 0;
+    unsafe {
+        QueryServiceConfigW(s.0, buf.as_mut_ptr().cast(), 8192, &mut need) != 0
+            && (*(buf.as_ptr() as *const QUERY_SERVICE_CONFIGW)).dwStartType == SERVICE_AUTO_START
+    }
+}
+
 /// The command line the service has now, None when there is no service.
 pub fn line() -> Option<String> {
     let s = service(SERVICE_QUERY_CONFIG).ok()?;

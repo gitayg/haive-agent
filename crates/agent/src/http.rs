@@ -529,6 +529,7 @@ fn privileged_path(path: &str) -> bool {
             | "/clipboard/file"
             | "/wol"
             | "/update"
+            | "/restart"
             | "/dissolve"
             | "/socks/open"
             | "/socks/up"
@@ -824,6 +825,14 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         }
         (Method::Post, "/update") => update_ep(&mut req),
         (Method::Post, "/dissolve") => dissolve_ep(),
+        (Method::Get, "/restart") => {
+            let (v, st) = crate::restart::get_ep();
+            json_resp(&v, st)
+        }
+        (Method::Post, "/restart") => {
+            let (v, st) = crate::restart::post_ep();
+            json_resp(&v, st)
+        }
         (Method::Post, "/move") => {
             let mut b = String::new();
             let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 16 * 1024), &mut b);
@@ -1226,6 +1235,7 @@ fn persist_ep() -> Resp {
         return Response::from_string("this agent is the Windows service: it already starts with the computer");
     }
     crate::persistence::install(&crate::persist_args(), false);
+    crate::restart::refresh();
     // On macOS launchd now runs the agent from that entry: this copy steps aside.
     if cfg!(target_os = "macos") && !crate::persistence::current_mode().eq("ephemeral") && !is_launchd_job() {
         std::thread::spawn(|| {

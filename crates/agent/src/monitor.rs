@@ -554,6 +554,7 @@ pub fn describe(method: &str, path: &str, query: &str, body: &str) -> Option<(&'
         ("POST", "/shell/input") => ("shell", "is typing in the interactive shell".into(), Duration::from_secs(20)),
         ("POST", "/shell/close") => ("shell", "closed the interactive shell".into(), none),
         ("POST", "/update") => ("agent", "is updating this agent".into(), none),
+        ("POST", "/restart") => ("agent", "is restarting this agent".into(), none),
         ("POST", "/dissolve") => ("agent", "is removing this agent".into(), none),
         ("POST", "/move") => ("agent", format!("is moving this agent to {}", bs(&bj(), "hub")), none),
         ("POST", "/elevate") => ("agent", "is making this agent the root service".into(), none),

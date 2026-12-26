@@ -163,6 +163,7 @@ pub fn op_of(method: &str, path: &str, body: &[u8]) -> Op {
         "/wol" => simple("wake", "wake", String::new()),
         "/update" => simple("update", "update", String::new()),
         "/dissolve" => simple("dissolve", "dissolve", String::new()),
+        "/restart" => simple("update", "restart_agent", String::new()),
         "/persist" => simple("persist", "persist", String::new()),
         "/download" | "/list" | "/stat" | "/hash" => {
             simple("download", "download", query_param(query, "path"))

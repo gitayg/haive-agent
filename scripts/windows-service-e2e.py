@@ -159,6 +159,19 @@ def user_agent():
     return heard(is_user, 60, t)
 
 
+def restart(who, want):
+    v = heard(who, 30)[0]
+    st, b = ask("GET", "/restart")
+    r = json.loads(b) if st == 200 else {}
+    check(f"it says what starts it again: {want}", (r.get("after_boot"), r.get("watched"), r.get("problem", "?")) == want, (st, b))
+    pid, t = agents()[0][0], time.time()
+    st, b = ask("POST", "/restart")
+    n, _ = heard(lambda x: who(x) and x["start"]["at"] != v["start"]["at"], 60, t)
+    a = agents()
+    check("asked to restart, it is back as a new process, alone", st == 200 and n and len(a) == 1 and a[0][0] != pid, (st, b, a))
+    print(f"      after {time.time() - t:.0f} s")
+
+
 def service_log():
     f = SYS / "agent.log"
     return f.read_text(errors="replace")[-3000:] if f.exists() else "(no log)"
@@ -173,6 +186,8 @@ try:
     v, _ = user_agent()
     check("the sign-in agent connects", bool(v))
     check("it says it is an administrator here", v and v["boot"]["admin"] is True, v and v.get("boot"))
+    time.sleep(12)
+    restart(is_user, ("signin", False, None))
     time.sleep(12)
     cred = (HOME / ".it-ai" / "relay.cred").read_text()
     deaf_to_service = True
@@ -211,6 +226,13 @@ try:
     st, b = ask("GET", "/frame", wait=60)
     print("      screenshot:", st, len(b), b[:120] if len(b) < 400 else "")
     print("      winget as SYSTEM:", cmd("winget --version")[:200])
+
+    print("== a restart asked for by the hub")
+    restart(is_service, ("boot", True, None))
+    run("sc", "config", "IT-AI", "start=", "demand")
+    check("a service set to manual is told", json.loads(ask("GET", "/restart")[1]).get("after_boot") == "never")
+    run("sc", "config", "IT-AI", "start=", "auto")
+    time.sleep(12)
 
     print("== a crash")
     pid = agents()[0][0]

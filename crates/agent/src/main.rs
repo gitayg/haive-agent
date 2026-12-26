@@ -39,6 +39,7 @@ mod relay_batch;
 mod relay_body;
 mod relay_redirect;
 mod relaycred;
+mod restart;
 mod selfheal;
 mod updatecheck;
 mod updatelock;
