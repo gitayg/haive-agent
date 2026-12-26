@@ -53,6 +53,15 @@ if command -v flatpak >/dev/null 2>&1; then
   flatpak list --app --columns=application,version,arch 2>/dev/null | awk -F'\t' '{print $1"\t"$2"\t"$3"\tmanual\tflatpak"}'
 fi"#;
 
+/// #21: local admins and login users, one `admin:`/`user:` line each, for the
+/// hub's new-account / new-admin alert. Names only — no passwords or hashes.
+const ACCOUNTS_MAC: &str = r#"dscl . -read /Groups/admin GroupMembership 2>/dev/null | awk '{for(i=2;i<=NF;i++) print "admin:"$i}'; dscl . -list /Users 2>/dev/null | grep -v '^_' | awk '{print "user:"$1}'"#;
+const ACCOUNTS_LINUX: &str = r#"getent group sudo wheel 2>/dev/null | awk -F: '{n=split($4,a,","); for(i=1;i<=n;i++) if(a[i]!="") print "admin:"a[i]}'; getent passwd 2>/dev/null | awk -F: '$3>=1000 && $3<65534 {print "user:"$1}'"#;
+
+/// #18: presence of private keys / credential files in the usual places — PATHS
+/// and permission bits only, never contents. `.pub` keys are skipped.
+const EXPOSED_UNIX: &str = r#"for f in $HOME/.ssh/id_rsa $HOME/.ssh/id_ed25519 $HOME/.ssh/id_ecdsa $HOME/.ssh/id_dsa $HOME/.aws/credentials $HOME/.kube/config $HOME/.docker/config.json; do [ -f "$f" ] && echo "key: $f (mode $(stat -c '%a' "$f" 2>/dev/null || stat -f '%Lp' "$f" 2>/dev/null))"; done; find $HOME -maxdepth 3 -type f -name '*.env' 2>/dev/null | head -20 | sed 's/^/env: /'"#;
+
 /// The (section, command) set for this OS. Mirrors the hub's manual reports.
 fn commands() -> Vec<(&'static str, String)> {
     match std::env::consts::OS {
@@ -74,6 +83,8 @@ fn commands() -> Vec<(&'static str, String)> {
             ("containers", "docker ps -a 2>nul || podman ps -a 2>nul || echo no docker/podman".into()),
             ("recovery_key", ps("try { (Get-BitLockerVolume).KeyProtector | Select-Object VolumeType,KeyProtectorType | Format-Table -Auto } catch { 'BitLocker not available' }")),
             ("ai_mcp", ps("@('claude','cursor','code','ollama') | ForEach-Object { if (Get-Command $_ -ErrorAction SilentlyContinue) { 'cli: ' + $_ } }; Get-ChildItem -Path $env:APPDATA,$env:USERPROFILE -Recurse -Depth 3 -Include *mcp*,claude_desktop_config.json -ErrorAction SilentlyContinue | Select-Object -First 20 -ExpandProperty FullName")),
+            ("accounts", ps("try { Get-LocalGroupMember -Group Administrators -ErrorAction Stop | ForEach-Object { 'admin:' + $_.Name } } catch { net localgroup administrators }; try { Get-LocalUser -ErrorAction Stop | ForEach-Object { 'user:' + $_.Name } } catch { }")),
+            ("exposed_keys", ps("$ssh = $env:USERPROFILE + '/.ssh'; if (Test-Path $ssh) { Get-ChildItem $ssh -ErrorAction SilentlyContinue | Where-Object { ($_.Name -notlike '*.pub') -and ($_.Name -like 'id_*' -or $_.Name -like '*.pem' -or $_.Name -like '*.ppk') } | ForEach-Object { 'sshkey: ' + $_.FullName } }; foreach ($p in @('/.aws/credentials','/.docker/config.json','/.kube/config')) { $f = $env:USERPROFILE + $p; if (Test-Path $f) { 'cred: ' + $f } }")),
         ],
         "macos" => vec![
             ("hardware", "system_profiler SPHardwareDataType".into()),
@@ -92,6 +103,8 @@ fn commands() -> Vec<(&'static str, String)> {
             ("containers", "docker ps -a 2>/dev/null || podman ps -a 2>/dev/null || echo 'no docker/podman'".into()),
             ("recovery_key", "echo personal:; fdesetup haspersonalrecoverykey 2>/dev/null; echo institutional:; fdesetup hasinstitutionalrecoverykey 2>/dev/null".into()),
             ("ai_mcp", "ls -1 $HOME/.claude.json $HOME/.cursor/mcp.json 2>/dev/null; find $HOME/Library/Application\\ Support -maxdepth 3 -iname '*mcp*' 2>/dev/null | head -20; for c in claude cursor code codeium ollama; do command -v $c >/dev/null 2>&1 && echo cli:$c; done".into()),
+            ("accounts", ACCOUNTS_MAC.into()),
+            ("exposed_keys", EXPOSED_UNIX.into()),
         ],
         _ => vec![
             ("hardware", "lscpu; echo; free -h; echo; lsblk".into()),
@@ -110,6 +123,8 @@ fn commands() -> Vec<(&'static str, String)> {
             ("containers", "docker ps -a 2>/dev/null || podman ps -a 2>/dev/null || echo 'no docker/podman'".into()),
             ("recovery_key", "echo 'LUKS devices:'; lsblk -o NAME,FSTYPE -nr 2>/dev/null | awk '$2 ~ /crypto_LUKS/{print $1}'; echo '(recovery via LUKS key slots; no key material shown)'".into()),
             ("ai_mcp", "ls -1 $HOME/.claude.json $HOME/.cursor/mcp.json $HOME/.config/Claude/claude_desktop_config.json 2>/dev/null; find $HOME/.config -maxdepth 4 -iname '*mcp*' 2>/dev/null | head -20; for c in claude cursor code codeium ollama; do command -v $c >/dev/null 2>&1 && echo cli:$c; done".into()),
+            ("accounts", ACCOUNTS_LINUX.into()),
+            ("exposed_keys", EXPOSED_UNIX.into()),
         ],
     }
 }
