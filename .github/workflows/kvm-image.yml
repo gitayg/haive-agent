@@ -17,7 +17,10 @@ permissions:
 
 jobs:
   image:
-    runs-on: ubuntu-latest
+    # Pinned to 24.04: on 26.04 "resolute" qemu-user-static is a virtual package
+    # with no install candidate. 24.04 ships it as a real package providing
+    # /usr/bin/qemu-aarch64-static plus the binfmt registration the chroot needs.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +37,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             qemu-user-static binfmt-support parted dosfstools mtools \
             e2fsprogs rsync xz-utils curl util-linux
+          # Ensure the aarch64 binfmt handler is active for the chroot.
+          sudo update-binfmts --enable qemu-aarch64 2>/dev/null || true
+          ls -l /usr/bin/qemu-aarch64-static
 
       - name: Build appliance image
         env:
