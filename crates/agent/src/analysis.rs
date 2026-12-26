@@ -71,6 +71,9 @@ fn commands() -> Vec<(&'static str, String)> {
             ("secure_boot", ps("try { 'Secure Boot enabled: ' + (Confirm-SecureBootUEFI) } catch { 'Secure Boot: not available (legacy BIOS or not queryable)' }")),
             ("disk_health", ps("Get-PhysicalDisk | Select-Object FriendlyName,MediaType,HealthStatus,OperationalStatus | Format-Table -Auto")),
             ("gpu", ps("Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,AdapterRAM | Format-Table -Auto")),
+            ("containers", "docker ps -a 2>nul || podman ps -a 2>nul || echo no docker/podman".into()),
+            ("recovery_key", ps("try { (Get-BitLockerVolume).KeyProtector | Select-Object VolumeType,KeyProtectorType | Format-Table -Auto } catch { 'BitLocker not available' }")),
+            ("ai_mcp", ps("@('claude','cursor','code','ollama') | ForEach-Object { if (Get-Command $_ -ErrorAction SilentlyContinue) { 'cli: ' + $_ } }; Get-ChildItem -Path $env:APPDATA,$env:USERPROFILE -Recurse -Depth 3 -Include *mcp*,claude_desktop_config.json -ErrorAction SilentlyContinue | Select-Object -First 20 -ExpandProperty FullName")),
         ],
         "macos" => vec![
             ("hardware", "system_profiler SPHardwareDataType".into()),
@@ -86,6 +89,9 @@ fn commands() -> Vec<(&'static str, String)> {
             ("secure_boot", "echo 'System Integrity Protection:'; csrutil status 2>/dev/null || echo unknown".into()),
             ("disk_health", "diskutil info -all 2>/dev/null | grep -iE 'Media Name|SMART Status' || echo 'no SMART info'".into()),
             ("gpu", "system_profiler SPDisplaysDataType 2>/dev/null | grep -iE 'Chipset Model|VRAM|Metal|Vendor' || echo 'no GPU info'".into()),
+            ("containers", "docker ps -a 2>/dev/null || podman ps -a 2>/dev/null || echo 'no docker/podman'".into()),
+            ("recovery_key", "echo personal:; fdesetup haspersonalrecoverykey 2>/dev/null; echo institutional:; fdesetup hasinstitutionalrecoverykey 2>/dev/null".into()),
+            ("ai_mcp", "ls -1 $HOME/.claude.json $HOME/.cursor/mcp.json 2>/dev/null; find $HOME/Library/Application\\ Support -maxdepth 3 -iname '*mcp*' 2>/dev/null | head -20; for c in claude cursor code codeium ollama; do command -v $c >/dev/null 2>&1 && echo cli:$c; done".into()),
         ],
         _ => vec![
             ("hardware", "lscpu; echo; free -h; echo; lsblk".into()),
@@ -101,6 +107,9 @@ fn commands() -> Vec<(&'static str, String)> {
             ("secure_boot", "mokutil --sb-state 2>/dev/null || { [ -d /sys/firmware/efi ] && echo 'EFI present; mokutil not installed' || echo 'legacy BIOS / no EFI — Secure Boot not applicable'; }".into()),
             ("disk_health", "for d in $(lsblk -dno NAME,TYPE 2>/dev/null | awk '$2 ~ /disk/{print $1}'); do echo /dev/$d:; smartctl -H /dev/$d 2>/dev/null | grep -iE 'SMART overall|test result' || echo '  (smartmontools not installed)'; done".into()),
             ("gpu", "nvidia-smi --query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total --format=csv 2>/dev/null || { command -v tegrastats >/dev/null 2>&1 && echo 'NVIDIA Jetson detected (tegrastats available)'; } || echo 'no NVIDIA GPU detected'".into()),
+            ("containers", "docker ps -a 2>/dev/null || podman ps -a 2>/dev/null || echo 'no docker/podman'".into()),
+            ("recovery_key", "echo 'LUKS devices:'; lsblk -o NAME,FSTYPE -nr 2>/dev/null | awk '$2 ~ /crypto_LUKS/{print $1}'; echo '(recovery via LUKS key slots; no key material shown)'".into()),
+            ("ai_mcp", "ls -1 $HOME/.claude.json $HOME/.cursor/mcp.json $HOME/.config/Claude/claude_desktop_config.json 2>/dev/null; find $HOME/.config -maxdepth 4 -iname '*mcp*' 2>/dev/null | head -20; for c in claude cursor code codeium ollama; do command -v $c >/dev/null 2>&1 && echo cli:$c; done".into()),
         ],
     }
 }
