@@ -24,6 +24,11 @@ pub fn monitor_geometry(_index: usize) -> Option<(i32, i32, u32, u32, f32)> {
     None
 }
 
+/// No displays in the headless build (#47).
+pub fn list() -> Vec<(usize, String, u32, u32, bool)> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Grabber, HEADLESS};

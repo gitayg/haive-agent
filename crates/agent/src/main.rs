@@ -26,6 +26,7 @@ mod input;
 mod jobs;
 mod lanpass;
 mod logfile;
+mod logsearch;
 mod persistence;
 mod wakelock;
 mod workspace;

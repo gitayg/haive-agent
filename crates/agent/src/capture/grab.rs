@@ -148,6 +148,29 @@ impl Grabber {
     }
 }
 
+/// The attached monitors, for "choose the screen" (#47): one
+/// `(index, name, width, height, is_primary)` per display, in `Monitor::all` order
+/// (the same order `Grabber { index }` uses). Empty when none can be enumerated.
+pub fn list() -> Vec<(usize, String, u32, u32, bool)> {
+    no_panic(|| {
+        Monitor::all().ok().map(|ms| {
+            ms.into_iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    (
+                        i,
+                        m.name().unwrap_or_else(|_| format!("Display {}", i + 1)),
+                        m.width().unwrap_or(0),
+                        m.height().unwrap_or(0),
+                        m.is_primary().unwrap_or(false),
+                    )
+                })
+                .collect()
+        })
+    })
+    .unwrap_or_default()
+}
+
 /// Geometry of the monitor `Grabber { index }` captures (falling back to the first,
 /// as `Grabber::monitor` does): (x, y, width, height, scale_factor), in the
 /// platform's desktop coordinates — points on macOS, pixels on Windows and X11.

@@ -544,6 +544,8 @@ fn privileged_path(path: &str) -> bool {
         "/exec"
             | "/frame"
             | "/screen"
+            | "/displays"
+            | "/logsearch"
             | "/sas"
             | "/camera"
             | "/stream"
@@ -725,7 +727,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
     // Live MJPEG streams have their own body type (a Read that never ends), so
     // they can't flow through the `Resp` (Cursor) match below — respond directly.
     if method == Method::Get && path == "/stream" {
-        stream_screen(req, cfg);
+        stream_screen(req, cfg, &url);
         return;
     }
     if method == Method::Get && path == "/camstream" {
@@ -740,8 +742,10 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Post, "/request-admin") => request_admin_forward(&mut req),
         (Method::Post, "/ai/chat") => ai_chat_forward(&mut req),
         (Method::Post, "/ai/apply") => ai_apply_forward(&mut req),
-        (Method::Get, "/frame") => frame_ep(cfg),
+        (Method::Get, "/frame") => frame_ep(cfg, &url),
         (Method::Get, "/screen") => screen_ep(cfg, &url),
+        (Method::Get, "/displays") => json_resp(&displays_json(), 200),
+        (Method::Get, "/logsearch") => logsearch_ep(&url),
         (Method::Post, "/sas") => sas_ep(),
         (Method::Get, "/camera") => camera_ep(&url, cfg),
         (Method::Post, "/input") => {
@@ -1376,7 +1380,41 @@ fn shell_read_ep(url: &str) -> Resp {
 /// GET /frame → JPEG. On a Windows session-0 service (no desktop access) the grab
 /// is delegated to the active user's session; otherwise we capture directly. The
 /// service stays online either way — only the screenshot fails if delegation can't.
-fn frame_ep(cfg: &Config) -> Resp {
+/// The display index requested with `?display=N` (#47 choose the screen), if any.
+fn query_display(url: &str) -> Option<usize> {
+    url.split_once('?')
+        .map(|(_, q)| q)
+        .unwrap_or("")
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("display="))
+        .and_then(|v| v.parse().ok())
+}
+
+/// The grabber to capture with: the one `?display=N` names, else the configured one.
+fn grabber_for(cfg: &Config, url: &str) -> Grabber {
+    match query_display(url) {
+        Some(index) => Grabber { index },
+        None => cfg.grabber.clone(),
+    }
+}
+
+/// #33 — search the system log. `?q=` is the substring; `?n=` caps matches.
+fn logsearch_ep(url: &str) -> Resp {
+    let q = query_val(url, "q").unwrap_or_default();
+    let n = query_val(url, "n").and_then(|v| v.parse::<usize>().ok());
+    json_resp(&crate::logsearch::search(&q, n), 200)
+}
+
+/// #47 — the attached monitors so an operator can choose which screen to view.
+fn displays_json() -> serde_json::Value {
+    let list: Vec<serde_json::Value> = crate::capture::list()
+        .into_iter()
+        .map(|(index, name, width, height, primary)| serde_json::json!({"index": index, "name": name, "width": width, "height": height, "primary": primary}))
+        .collect();
+    serde_json::json!({"ok": true, "displays": list})
+}
+
+fn frame_ep(cfg: &Config, url: &str) -> Resp {
     #[cfg(windows)]
     if crate::winsession::is_session0() {
         return match crate::winsession::capture_once() {
@@ -1387,7 +1425,7 @@ fn frame_ep(cfg: &Config) -> Resp {
             Err(reason) => Response::from_string(format!("Windows session 0 capture: {reason}")).with_status_code(500),
         };
     }
-    match cfg.grabber.grab(cfg.quality, cfg.max_width) {
+    match grabber_for(cfg, url).grab(cfg.quality, cfg.max_width) {
         Ok(bytes) => Response::from_data(bytes).with_header(hdr("Content-Type", "image/jpeg")),
         Err(reason) => Response::from_string(reason).with_status_code(500),
     }
@@ -1404,10 +1442,10 @@ fn screen_ep(cfg: &Config, url: &str) -> Resp {
             Err(reason) => return Response::from_string(reason).with_status_code(503),
         }
     } else {
-        crate::screen::handle(&cfg.grabber, cfg.quality, cfg.max_width, query)
+        crate::screen::handle(&grabber_for(cfg, url), cfg.quality, cfg.max_width, query)
     };
     #[cfg(not(windows))]
-    let reply = crate::screen::handle(&cfg.grabber, cfg.quality, cfg.max_width, query);
+    let reply = crate::screen::handle(&grabber_for(cfg, url), cfg.quality, cfg.max_width, query);
     Response::from_data(reply.body).with_header(hdr("Content-Type", reply.ctype)).with_status_code(reply.status)
 }
 
@@ -1476,11 +1514,12 @@ impl std::io::Read for CameraStream {
     }
 }
 
-fn stream_screen(req: Request, cfg: &Config) {
+fn stream_screen(req: Request, cfg: &Config, url: &str) {
+    let grabber = grabber_for(cfg, url);
     // The first frame decides the answer: a device that cannot capture at all (the
     // headless build, no display) says why with a 500, like /frame, instead of
     // streaming empty parts forever.
-    let first = match cfg.grabber.grab_rgb(cfg.max_width) {
+    let first = match grabber.grab_rgb(cfg.max_width) {
         Ok(f) => crate::capture::jpeg(&f.img, cfg.quality),
         Err(reason) => {
             let _ = req.respond(Response::from_string(reason).with_status_code(500));
@@ -1491,7 +1530,7 @@ fn stream_screen(req: Request, cfg: &Config) {
     buf.extend_from_slice(&first);
     buf.extend_from_slice(b"\r\n");
     let reader = ScreenStream {
-        grabber: cfg.grabber.clone(),
+        grabber,
         quality: cfg.quality,
         max_width: cfg.max_width,
         buf,
