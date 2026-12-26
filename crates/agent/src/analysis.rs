@@ -67,6 +67,10 @@ fn commands() -> Vec<(&'static str, String)> {
             ("encryption", "manage-bde -status C:".into()),
             ("firewall", "netsh advfirewall show allprofiles state".into()),
             ("av", ps("Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureLastUpdated,AMRunningMode | Format-List")),
+            ("ports", ps("Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess | Sort-Object LocalPort | Format-Table -Auto")),
+            ("secure_boot", ps("try { 'Secure Boot enabled: ' + (Confirm-SecureBootUEFI) } catch { 'Secure Boot: not available (legacy BIOS or not queryable)' }")),
+            ("disk_health", ps("Get-PhysicalDisk | Select-Object FriendlyName,MediaType,HealthStatus,OperationalStatus | Format-Table -Auto")),
+            ("gpu", ps("Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,AdapterRAM | Format-Table -Auto")),
         ],
         "macos" => vec![
             ("hardware", "system_profiler SPHardwareDataType".into()),
@@ -78,6 +82,10 @@ fn commands() -> Vec<(&'static str, String)> {
             ("encryption", "fdesetup status".into()),
             ("firewall", "/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate".into()),
             ("av", "echo 'Gatekeeper:'; spctl --status".into()),
+            ("ports", "lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR==1||/LISTEN/' | head -60".into()),
+            ("secure_boot", "echo 'System Integrity Protection:'; csrutil status 2>/dev/null || echo unknown".into()),
+            ("disk_health", "diskutil info -all 2>/dev/null | grep -iE 'Media Name|SMART Status' || echo 'no SMART info'".into()),
+            ("gpu", "system_profiler SPDisplaysDataType 2>/dev/null | grep -iE 'Chipset Model|VRAM|Metal|Vendor' || echo 'no GPU info'".into()),
         ],
         _ => vec![
             ("hardware", "lscpu; echo; free -h; echo; lsblk".into()),
@@ -89,6 +97,10 @@ fn commands() -> Vec<(&'static str, String)> {
             ("encryption", "lsblk -o NAME,FSTYPE,MOUNTPOINT | grep -i crypt || echo 'no LUKS volumes detected'".into()),
             ("firewall", "ufw status 2>/dev/null || echo \"ufw is $(systemctl is-active ufw 2>/dev/null || echo not-installed)\"".into()),
             ("av", "clamscan --version 2>/dev/null || echo 'no clamav installed'".into()),
+            ("ports", "ss -tulpn 2>/dev/null || netstat -tulpn 2>/dev/null || echo 'ss/netstat not available'".into()),
+            ("secure_boot", "mokutil --sb-state 2>/dev/null || { [ -d /sys/firmware/efi ] && echo 'EFI present; mokutil not installed' || echo 'legacy BIOS / no EFI — Secure Boot not applicable'; }".into()),
+            ("disk_health", "for d in $(lsblk -dno NAME,TYPE 2>/dev/null | awk '$2 ~ /disk/{print $1}'); do echo /dev/$d:; smartctl -H /dev/$d 2>/dev/null | grep -iE 'SMART overall|test result' || echo '  (smartmontools not installed)'; done".into()),
+            ("gpu", "nvidia-smi --query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total --format=csv 2>/dev/null || { command -v tegrastats >/dev/null 2>&1 && echo 'NVIDIA Jetson detected (tegrastats available)'; } || echo 'no NVIDIA GPU detected'".into()),
         ],
     }
 }
