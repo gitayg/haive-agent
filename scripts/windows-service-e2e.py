@@ -183,7 +183,10 @@ hub.handle_error = lambda *a: None  # a killed agent resets its connections
 threading.Thread(target=hub.serve_forever, daemon=True).start()
 try:
     print("== a hub that never hears from the service")
+    # An account that has no such key yet: the agent has to make it.
+    run("reg", "delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/f")
     v, _ = user_agent()
+    check("it made its autostart entry", run_value())
     check("the sign-in agent connects", bool(v))
     check("it says it is an administrator here", v and v["boot"]["admin"] is True, v and v.get("boot"))
     time.sleep(12)

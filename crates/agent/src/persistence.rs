@@ -248,27 +248,29 @@ fn win_install(exe: &Path, args: &[String]) {
     use winreg::enums::*;
     use winreg::RegKey;
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    if let Ok(key) = hkcu.open_subkey_with_flags(
-        r"Software\Microsoft\Windows\CurrentVersion\Run",
-        KEY_SET_VALUE,
-    ) {
-        let mut cmd = format!("\"{}\"", exe.display());
-        for a in args {
-            cmd.push_str(&format!(" \"{a}\""));
-        }
-        // Re-add --background for the login launch. The Run key starts a
-        // console-subsystem binary directly, so without this Windows pops a visible
-        // console window on every login. With it, the launched process immediately
-        // re-spawns itself DETACHED_PROCESS and exits, so no console ever appears.
-        // (persist_args strips --background because on macOS/Linux the autostart
-        // launch is already windowless; only Windows needs it back.)
-        cmd.push_str(" \"--background\"");
-        let _ = key.set_value("IT-AI", &cmd);
-        // Migration: installs predating the IT-AI rebrand left a Run key named
-        // "HaiveControl" (pointing at the old airm-*.exe). Remove it so a machine
-        // re-enrolled across the rename doesn't launch TWO agents at every login.
-        let _ = key.delete_value("HaiveControl");
+    // Created when missing: a new account may not have it yet, and the agent then had no autostart.
+    let key = match hkcu.create_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_SET_VALUE) {
+        Ok((k, _)) => k,
+        Err(e) => return eprintln!("persist: could not write the autostart entry ({e}); the agent will not start at sign-in"),
+    };
+    let mut cmd = format!("\"{}\"", exe.display());
+    for a in args {
+        cmd.push_str(&format!(" \"{a}\""));
     }
+    // Re-add --background for the login launch. The Run key starts a
+    // console-subsystem binary directly, so without this Windows pops a visible
+    // console window on every login. With it, the launched process immediately
+    // re-spawns itself DETACHED_PROCESS and exits, so no console ever appears.
+    // (persist_args strips --background because on macOS/Linux the autostart
+    // launch is already windowless; only Windows needs it back.)
+    cmd.push_str(" \"--background\"");
+    if let Err(e) = key.set_value("IT-AI", &cmd) {
+        eprintln!("persist: could not write the autostart entry ({e}); the agent will not start at sign-in");
+    }
+    // Migration: installs predating the IT-AI rebrand left a Run key named
+    // "HaiveControl" (pointing at the old airm-*.exe). Remove it so a machine
+    // re-enrolled across the rename doesn't launch TWO agents at every login.
+    let _ = key.delete_value("HaiveControl");
 }
 
 #[cfg(windows)]

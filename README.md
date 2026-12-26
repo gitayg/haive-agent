@@ -1207,6 +1207,8 @@ to sign in first) or `never`; `watched` is whether a service manager starts it a
 these before it restarts the agent or the computer. Linux is asked through systemd (`is-enabled`, the unit's main
 process), so an agent run by a unit of another name counts. A container's own restart policy cannot be seen from inside.
 
+Also fixed: on a Windows account with no `Run` registry key yet, `--persist` wrote no autostart entry and did not say so.
+
 ## An update that never ended (3.49.1)
 
 A relay agent compares its own binary with the hub's every two minutes and updates itself, with no approval. That
