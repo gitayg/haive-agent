@@ -18,6 +18,51 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     it_ai_crypto::sha256_hex(bytes)
 }
 
+/// A searchable marker carrying this build's version, compiled into the binary so
+/// that a downloaded (and signature-verified) agent can be asked its version by
+/// scanning its bytes — the basis of the downgrade refusal in `update_from`.
+/// Because the marker lives inside the signed binary, its version is authenticated:
+/// a genuine older build carries its own genuinely-older version, so an attacker
+/// cannot dress an old signed binary up as a new one. The NULs make the prefix
+/// unambiguous against any other version-like string in the executable.
+#[used]
+static VERSION_MARKER: &[u8] =
+    concat!("\0IT-AI-AGENT-VERSION:", env!("CARGO_PKG_VERSION"), "\0").as_bytes();
+
+const VERSION_PREFIX: &[u8] = b"IT-AI-AGENT-VERSION:";
+
+/// The version string embedded by `VERSION_MARKER` in `bytes`, if present. Call
+/// only on bytes whose signature already verified — otherwise the value is attacker
+/// controlled.
+///
+/// The marker's prefix also appears on its own (the `VERSION_PREFIX` literal lands in
+/// rodata too), so scan every occurrence and accept the first whose following bytes
+/// are a NUL-terminated version — digits and dots only — ignoring a bare prefix match
+/// that is followed by unrelated bytes.
+pub(crate) fn embedded_version(bytes: &[u8]) -> Option<String> {
+    let w = VERSION_PREFIX.len();
+    if bytes.len() < w {
+        return None;
+    }
+    for i in 0..=bytes.len() - w {
+        if &bytes[i..i + w] != VERSION_PREFIX {
+            continue;
+        }
+        let rest = &bytes[i + w..];
+        let Some(end) = rest.iter().position(|&b| b == 0) else { continue };
+        if end == 0 || end > 32 {
+            continue;
+        }
+        let cand = &rest[..end];
+        if cand.iter().all(|&b| b.is_ascii_digit() || b == b'.') {
+            if let Ok(s) = std::str::from_utf8(cand) {
+                return Some(s.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// The hash published for `asset` in a `sha256sum`-format listing
 /// (`<hex>  <name>`, or `<hex> *<name>` for binary mode).
 pub(crate) fn published_hash(sums: &str, asset: &str) -> Option<String> {
@@ -48,6 +93,25 @@ pub(crate) fn is_running_binary(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_version_reads_the_marker_past_a_bare_prefix() {
+        // A bare prefix (as the VERSION_PREFIX literal appears in rodata) followed by
+        // unrelated bytes must be skipped; the real marker is read.
+        let mut b = Vec::new();
+        b.extend_from_slice(b"....");
+        b.extend_from_slice(VERSION_PREFIX); // bare prefix, then a non-version byte run
+        b.extend_from_slice(b"not-a-version\0");
+        b.extend_from_slice(b"\0IT-AI-AGENT-VERSION:3.52.1\0");
+        assert_eq!(embedded_version(&b).as_deref(), Some("3.52.1"));
+
+        // No marker at all → None (a marker-less build is refused by update_from).
+        assert_eq!(embedded_version(b"just some bytes"), None);
+        // Over-long / non-numeric run after the prefix → not a version.
+        let mut c = VERSION_PREFIX.to_vec();
+        c.extend_from_slice(b"deadbeef/path\0");
+        assert_eq!(embedded_version(&c), None);
+    }
 
     const SUMS: &str = "\
 009bc25bc08f94f90bc0497cae97a6c4da947ae6bc993009ca5cd4dcd2c487c6  it-ai-linux

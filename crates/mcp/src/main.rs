@@ -527,8 +527,14 @@ impl Srv {
         self.finish(r, &reply::result_text).await
     }
 
-    #[tool(description = "Download a file from the device to the Mac. Returns the local path.")]
+    #[tool(description = "Download a file from the device, saving it under the Downloads folder (set ITAI_DOWNLOAD_DIR to change it). Returns the local path. save_as is a file name or a relative path within that folder — it cannot write elsewhere on the Mac.")]
     async fn download_file(&self, Parameters(a): Parameters<DownloadArgs>) -> Result<CallToolResult, ErrorData> {
+        // Resolve the destination BEFORE touching the device, and keep it inside the
+        // downloads folder. This tool writes to the operator's own disk, so an
+        // unconfined save_as (or a crafted remote_path file name) would let the model
+        // — which may be acting on a malicious device's file contents — plant a file
+        // at an arbitrary local path like ~/.ssh/authorized_keys or a login item.
+        let local = Self::download_dest(a.save_as.as_deref(), &a.remote_path).map_err(err)?;
         let target = self.resolve(&a.device).await.map_err(err)?;
         let op = Op::get("download").query("path", a.remote_path.clone());
         let resp = self.call_device(&target, op).await.map_err(err)?;
@@ -536,13 +542,40 @@ impl Srv {
             Ok(b) => b,
             Err(r) => return self.finish(r, &reply::result_text).await,
         };
-        let local = a.save_as.filter(|s| !s.is_empty()).unwrap_or_else(|| {
-            let home = std::env::var("HOME").unwrap_or_default();
-            let name = std::path::Path::new(&a.remote_path).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "download".to_string());
-            format!("{home}/Downloads/{name}")
-        });
+        if let Some(dir) = local.parent() {
+            std::fs::create_dir_all(dir).map_err(err)?;
+        }
         std::fs::write(&local, &bytes).map_err(err)?;
-        Ok(text(format!("saved to {local}")))
+        Ok(text(format!("saved to {}", local.display())))
+    }
+
+    /// The local path a download is written to: always inside the downloads folder
+    /// (`ITAI_DOWNLOAD_DIR`, else `$HOME/Downloads`). `save_as`, when given, is a file
+    /// name or a relative sub-path within it; an absolute path or any `..` that would
+    /// escape the folder is refused so the tool can never write outside it.
+    fn download_dest(save_as: Option<&str>, remote_path: &str) -> Result<std::path::PathBuf, String> {
+        use std::path::{Component, Path, PathBuf};
+        let base = std::env::var("ITAI_DOWNLOAD_DIR").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| {
+            let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
+            format!("{home}/Downloads")
+        });
+        let base = PathBuf::from(base);
+        let rel = match save_as.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => s.to_string(),
+            None => Path::new(remote_path)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "download".to_string()),
+        };
+        let rp = Path::new(&rel);
+        // Only plain sub-path components — no leading '/', drive/root prefix or '..'.
+        if !rp.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(format!(
+                "save_as must be a file name or a relative path within the downloads folder (no leading '/', drive letter or '..'); got {rel:?}"
+            ));
+        }
+        Ok(base.join(rp))
     }
 
     #[tool(description = "Upload a local file (up to 100 MB) to the device. Returns the saved remote path. For files larger than 100 MB use push_file instead — this direct path is capped and will reject them.")]

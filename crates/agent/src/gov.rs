@@ -20,6 +20,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -35,6 +36,9 @@ const POLICY_FILE: &str = "gov-policy.json";
 const AUDIT_FILE: &str = "gov-audit.jsonl";
 const SENT_FILE: &str = "gov-audit.sent";
 const USED_FILE: &str = "gov-used.json";
+/// The hub's ML-DSA-65 policy key, pinned on first successful fetch so a saved
+/// strict policy still verifies after a restart when the hub is unreachable.
+const KEY_FILE: &str = "gov-hubkey.bin";
 const REFRESH: Duration = Duration::from_secs(300);
 const PUSH_BATCH: usize = 200;
 
@@ -53,6 +57,11 @@ struct State {
     /// Wakes the audit sender.
     push: std::sync::Condvar,
     push_flag: Mutex<bool>,
+    /// Set when a policy file is on disk whose (unverified) body is strict but which
+    /// could not be verified. The device then fails closed — privileged work is
+    /// refused in the clear and over E2E strict sessions — rather than silently
+    /// dropping to ungoverned because a key was missing or the file was tampered with.
+    unverified_strict: AtomicBool,
 }
 
 static STATE: OnceLock<State> = OnceLock::new();
@@ -99,11 +108,13 @@ pub fn start(dir: &Path, cred: Arc<RelayCred>) {
         fetch: Mutex::new(()),
         push: std::sync::Condvar::new(),
         push_flag: Mutex::new(false),
+        unverified_strict: AtomicBool::new(false),
     };
     if STATE.set(st).is_err() {
         return;
     }
     load_held();
+    pin_key();
     if let Some(p) = held() {
         println!("   gov: holding policy version {} ({})", p.version, p.e2e);
     }
@@ -123,7 +134,43 @@ pub fn start(dir: &Path, cred: Arc<RelayCred>) {
 }
 
 fn hub_keys() -> Vec<Vec<u8>> {
-    crate::http::hub_mldsa_key().into_iter().collect()
+    // The key fetched from the hub this run. When present it is the source of truth;
+    // pinning it (below) only helps a later run that cannot reach the hub.
+    if let Some(k) = crate::http::hub_mldsa_key() {
+        return vec![k];
+    }
+    // Hub not reached this run: fall back to the key pinned on an earlier successful
+    // run, so a saved strict policy still verifies and stays enforced across an outage.
+    STATE
+        .get()
+        .and_then(|st| std::fs::read(st.dir.join(KEY_FILE)).ok())
+        .filter(|k| !k.is_empty())
+        .into_iter()
+        .collect()
+}
+
+/// Persist the hub's ML-DSA-65 key the first time we hold one, so verification
+/// survives a restart while the hub is unreachable. Cheap and idempotent.
+fn pin_key() {
+    if let (Some(st), Some(k)) = (STATE.get(), crate::http::hub_mldsa_key()) {
+        let p = st.dir.join(KEY_FILE);
+        if std::fs::read(&p).map(|old| old != k).unwrap_or(true) {
+            let _ = write_private(&p, &k);
+        }
+    }
+}
+
+/// Whether a strict policy is on disk that cannot currently be verified. The device
+/// then fails closed rather than running ungoverned.
+fn unverified_strict() -> bool {
+    #[cfg(test)]
+    {
+        false
+    }
+    #[cfg(not(test))]
+    {
+        STATE.get().map(|st| st.unverified_strict.load(Ordering::Relaxed)).unwrap_or(false)
+    }
 }
 
 fn load_held() {
@@ -141,12 +188,23 @@ fn load_held() {
     // never used on trust.
     match signed.open(&hub_keys()) {
         Ok(p) => {
+            st.unverified_strict.store(false, Ordering::Relaxed);
             *st.held.lock().unwrap_or_else(|e| e.into_inner()) = Some(Held {
                 policy: p,
                 body: signed.body,
             })
         }
-        Err(e) => eprintln!("gov: the held policy does not verify ({e}); fetching it again"),
+        Err(e) => {
+            // The saved file did not verify (no key yet, or it was tampered with). If
+            // its unverified body is strict, stay strict (fail closed) until a signed
+            // policy is re-fetched — do not drop to ungoverned.
+            let looks_strict = Policy::from_body(&signed.body).map(|p| p.strict()).unwrap_or(false);
+            st.unverified_strict.store(looks_strict, Ordering::Relaxed);
+            eprintln!(
+                "gov: the held policy does not verify ({e}); {}",
+                if looks_strict { "holding strict (fail closed) and fetching it again" } else { "fetching it again" }
+            );
+        }
     }
 }
 
@@ -192,6 +250,9 @@ pub fn refresh() -> Result<(), String> {
     if keys.is_empty() {
         return Err("no hub ML-DSA-65 key yet".into());
     }
+    // We hold a key this run — pin it so a later run can verify the saved policy even
+    // if the hub is unreachable then.
+    pin_key();
     let url = format!(
         "{}/relay/gov/policy?{}",
         st.cred.base(),
@@ -468,6 +529,15 @@ pub fn gate_inner(
 ) -> Gate {
     if mode == policy::STRICT && !strict() {
         let _ = refresh();
+        if !strict() {
+            // The session's capability says the hub is in strict mode, but this device
+            // cannot produce a verified strict policy (key missing, file tampered, or
+            // hub unreachable). Fail closed — refuse rather than run ungoverned.
+            return json_answer(
+                503,
+                serde_json::json!({"ok": false, "error": "strict governance required but this device holds no verified policy", "governance": "strict"}),
+            );
+        }
     }
     let Some(p) = held().filter(|p| p.strict()) else {
         return Gate::Open;
@@ -615,7 +685,17 @@ pub fn finish(p: Pending, status: u16, body: &[u8]) {
 /// A privileged endpoint reached in the clear (the relay or LAN-direct) under a strict policy:
 /// refused, and audited. `None` when it may go on.
 pub fn refuse_plaintext(method: &str, path: &str, actor: &str, via: &str) -> Option<String> {
-    let p = held().filter(|p| p.strict())?;
+    let Some(p) = held().filter(|p| p.strict()) else {
+        // No verified strict policy. If a strict policy is on disk that we cannot
+        // verify, fail closed: refuse privileged work in the clear until a signed
+        // policy returns, instead of letting it run ungoverned.
+        if unverified_strict() {
+            return Some(format!(
+                "strict governance: the held policy cannot be verified, so {path} is refused through {via} until a signed policy is re-fetched"
+            ));
+        }
+        return None;
+    };
     let pend = Pending {
         op: classify::op_of(method, path, b"").action.to_string(),
         tier: Tier::Blocked,
@@ -786,6 +866,7 @@ fn start_for_test(dir: &Path, cred: Arc<RelayCred>) {
         fetch: Mutex::new(()),
         push: std::sync::Condvar::new(),
         push_flag: Mutex::new(false),
+        unverified_strict: AtomicBool::new(false),
     });
 }
 

@@ -199,13 +199,24 @@ pub(crate) fn serve_req(cred: &RelayCred, body: &str, lp: u16) {
         return;
     }
 
+    // The hub relay supplies the request path verbatim. Refuse one that could retarget
+    // the loopback self-call away from 127.0.0.1: a path like "@evil.com/x" would turn
+    // the loopback host:port into the URL's userinfo and send the request to evil.com,
+    // and an absolute URL or a control byte could do the same or inject a request line.
+    if !path.starts_with('/') || path.contains('@') || path.contains("://") || path.bytes().any(|b| b < 0x20) {
+        short(400, "bad request path");
+        return;
+    }
+
     // Present the agent's own direct token: loopback no longer authorizes the
     // privileged endpoints by itself (see http::privileged_path). It is derived
     // from the relay credentials we already hold, so no new secret is needed —
     // and frozen at startup, so it still matches the loopback gate after the
     // credential switches to a device secret.
     let url = loopback_url(lp, &path, cred);
-    let mut r = ureq::request(&method, &url);
+    // redirects(0): a 3xx from a loopback endpoint must be relayed back as-is, never
+    // followed to wherever its Location points — belt-and-braces with the path guard.
+    let mut r = ureq::AgentBuilder::new().redirects(0).build().request(&method, &url);
     // Who the hub says sent this (the MCP token's name), for monitor mode's display.
     if let Some(a) = v.get("a").and_then(|x| x.as_str()).filter(|a| !a.is_empty()) {
         // Percent-encoded: ureq refuses a header value that is not ASCII (a hub before 3.53.0 sends
