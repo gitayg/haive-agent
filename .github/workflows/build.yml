@@ -535,7 +535,10 @@ jobs:
                 openssl pkeyutl -sign -inkey /tmp/key.pem -rawin -in "$f" -out "$f.mldsa65.sig"
                 openssl pkeyutl -verify -pubin -inkey /tmp/pub.pem -rawin -in "$f" -sigfile "$f.mldsa65.sig" >/dev/null
               done
-              rm -f /tmp/key.pem'
+              rm -f /tmp/key.pem
+              # The container runs as root with umask 077; make the detached signatures
+              # world-readable so the runner user (attest, upload) can read them.
+              chmod 644 out/*.mldsa65.sig'
           ls -l out
       - name: Attest SBOM provenance
         if: startsWith(github.ref, 'refs/tags/')
