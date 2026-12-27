@@ -569,6 +569,7 @@ fn privileged_path(path: &str) -> bool {
             | "/screen"
             | "/displays"
             | "/logsearch"
+            | "/isolate"
             | "/chat/push"
             | "/chat/log"
             | "/sas"
@@ -798,6 +799,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Get, "/screen") => screen_ep(cfg, &url),
         (Method::Get, "/displays") => json_resp(&displays_json(), 200),
         (Method::Get, "/logsearch") => logsearch_ep(&url),
+        (Method::Post, "/isolate") => isolate_ep(&url),
         (Method::Post, "/sas") => sas_ep(),
         (Method::Get, "/camera") => camera_ep(&url, cfg),
         (Method::Post, "/input") => {
@@ -1455,6 +1457,17 @@ fn logsearch_ep(url: &str) -> Resp {
     let q = query_val(url, "q").unwrap_or_default();
     let n = query_val(url, "n").and_then(|v| v.parse::<usize>().ok());
     json_resp(&crate::logsearch::search(&q, n), 200)
+}
+
+/// #22 — isolate the device from the network. `?on=1&minutes=N` blocks new outbound
+/// traffic for N minutes (default 30, max 240) then auto-reverts; `?on=0` lifts it now.
+/// The agent's own relay to the hub survives (ESTABLISHED/keep-state), so isolation can
+/// always be lifted and can never strand the device.
+fn isolate_ep(url: &str) -> Resp {
+    let on = query_val(url, "on").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(true);
+    let minutes = query_val(url, "minutes").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let msg = crate::isolate::set(on, minutes, None);
+    json_resp(&serde_json::json!({"ok": true, "isolated": crate::isolate::active(), "message": msg}), 200)
 }
 
 /// #47 — the attached monitors so an operator can choose which screen to view.

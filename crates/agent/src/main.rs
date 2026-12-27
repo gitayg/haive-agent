@@ -25,6 +25,7 @@ mod instance;
 mod input;
 mod jobs;
 mod lanpass;
+mod isolate;
 mod logfile;
 mod logsearch;
 mod opchat;
@@ -782,6 +783,8 @@ pub(crate) fn agent_main() {
     }
     // Monitor mode was on when this agent last ran (a reboot, an update): turn it on again.
     monitor::restore_later();
+    // #22 — if isolation was left on, revert it (deadline passed) or re-arm the watchdog.
+    isolate::arm_on_start();
     if let Some(relay_addr) = args.relay.clone() {
         let rid = relay_id();
         let (nm, mut si) = (name.clone(), sysinfo.clone());
