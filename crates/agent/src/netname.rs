@@ -18,6 +18,14 @@ pub fn report(table: &str) -> String {
     format!("#net\t{ip}\t{}\t{name}\n{table}", clean(&iface))
 }
 
+/// The Wi-Fi network name (SSID) of the default-route interface, or None on a cable or
+/// where the system withholds it. Used to scope active discovery to admin-allowed Wi-Fi.
+pub fn current_ssid() -> Option<String> {
+    let (_, iface) = gateway()?;
+    let s = clean(&wifi(&iface)?);
+    (!s.is_empty()).then_some(s)
+}
+
 /// The table alone, as each system prints it.
 pub fn table() -> String {
     let t = if cfg!(target_os = "linux") { quiet("ip", &["neigh"]) } else { quiet("arp", &["-a"]) };

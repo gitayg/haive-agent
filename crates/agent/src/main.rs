@@ -26,6 +26,7 @@ mod input;
 mod jobs;
 mod lanpass;
 mod isolate;
+mod netscan;
 mod logfile;
 mod logsearch;
 mod opchat;

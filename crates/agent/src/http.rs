@@ -570,6 +570,7 @@ fn privileged_path(path: &str) -> bool {
             | "/displays"
             | "/logsearch"
             | "/isolate"
+            | "/discover"
             | "/chat/push"
             | "/chat/log"
             | "/sas"
@@ -800,6 +801,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Get, "/displays") => json_resp(&displays_json(), 200),
         (Method::Get, "/logsearch") => logsearch_ep(&url),
         (Method::Post, "/isolate") => isolate_ep(&url),
+        (Method::Post, "/discover") => discover_ep(&mut req),
         (Method::Post, "/sas") => sas_ep(),
         (Method::Get, "/camera") => camera_ep(&url, cfg),
         (Method::Post, "/input") => {
@@ -1468,6 +1470,21 @@ fn isolate_ep(url: &str) -> Resp {
     let minutes = query_val(url, "minutes").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
     let msg = crate::isolate::set(on, minutes, None);
     json_resp(&serde_json::json!({"ok": true, "isolated": crate::isolate::active(), "message": msg}), 200)
+}
+
+/// Active, admin-scoped network discovery. The allowed subnets/SSIDs come in the POST body
+/// (the hub delivers the administrator's scope); with none the sweep refuses to run.
+fn discover_ep(req: &mut Request) -> Resp {
+    let mut b = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 16 * 1024), &mut b);
+    let scope = serde_json::from_str::<serde_json::Value>(&b)
+        .ok()
+        .map(|v| crate::netscan::Scope::from_json(&v))
+        .unwrap_or_default();
+    match crate::netscan::discover(&scope) {
+        Ok(hosts) => json_resp(&serde_json::json!({"ok": true, "count": hosts.len(), "hosts": hosts}), 200),
+        Err(e) => json_resp(&serde_json::json!({"ok": false, "error": e}), 400),
+    }
 }
 
 /// #47 — the attached monitors so an operator can choose which screen to view.
