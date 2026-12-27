@@ -449,6 +449,13 @@ jobs:
   # from the lockfile and the asset's own target and features (default, headless, FIPS), so
   # each lists exactly the crates that binary's build resolves. cargo-cyclonedx reads
   # `cargo metadata` and compiles nothing, so one job covers every platform.
+  #
+  # Each SBOM then gets a VEX (Vulnerability Exploitability eXchange) block merged in from
+  # security/vex.json — one not_affected/affected statement per advisory we cannot yet fix
+  # (the structured, signed counterpart of deny.toml; CI keeps the two in sync). A statement
+  # lands only in a SBOM that actually contains the affected component. Finally the SBOMs are
+  # signed like the binaries (detached ed25519 + ML-DSA-65) so a consumer can verify the
+  # SBOM+VEX against the same pinned keys, and SHA256SUMS covers them all.
   sbom:
     needs: release-draft
     runs-on: ubuntu-latest
@@ -480,6 +487,55 @@ jobs:
             sbom "${t%%:*}" "${t##*:}" -fips --features fips
             sbom "${t%%:*}" "${t##*:}" -headless-fips --no-default-features --features fips
           done
+          ls -l out
+      # Merge VEX exploitability statements (security/vex.json) into each SBOM. Refuses
+      # if VEX and deny.toml disagree, so a release can never ship stale VEX claims.
+      - name: Merge VEX into SBOMs
+        shell: bash
+        run: python3 scripts/merge_vex.py out/*.cdx.json
+      # Sign the SBOM+VEX like the binaries: detached ed25519, then ML-DSA-65 (FIPS 204)
+      # inside alpine (OpenSSL 3.5), so a consumer verifies them against the same pinned
+      # keys. Tags only; fails if a signing secret is missing (we never ship an unsigned
+      # release artifact).
+      - name: Sign SBOMs (ed25519 detached)
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error::UPDATE_SIGNING_KEY secret is not set — refusing to publish unsigned SBOMs."
+            exit 1
+          fi
+          printf '%s' "$UPDATE_SIGNING_KEY" > update_key.pem
+          for f in out/*.cdx.json; do
+            [ -f "$f" ] || continue
+            openssl pkeyutl -sign -inkey update_key.pem -rawin -in "$f" -out "$f.sig"
+          done
+          rm -f update_key.pem
+      - name: Sign SBOMs (ML-DSA-65 detached)
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY_MLDSA65: ${{ secrets.UPDATE_SIGNING_KEY_MLDSA65 }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY_MLDSA65" ]; then
+            echo "::error::UPDATE_SIGNING_KEY_MLDSA65 secret is not set — refusing to publish SBOMs without ML-DSA-65 signatures."
+            exit 1
+          fi
+          docker run --rm -e UPDATE_SIGNING_KEY_MLDSA65 -v "$PWD:/w" -w /w \
+            alpine@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f sh -euc '
+              apk add --no-cache openssl >/dev/null
+              openssl list -signature-algorithms | grep -q ML-DSA-65
+              umask 077
+              printf "%s" "$UPDATE_SIGNING_KEY_MLDSA65" > /tmp/key.pem
+              openssl pkey -in /tmp/key.pem -pubout -out /tmp/pub.pem
+              for f in out/*.cdx.json; do
+                [ -f "$f" ] || continue
+                openssl pkeyutl -sign -inkey /tmp/key.pem -rawin -in "$f" -out "$f.mldsa65.sig"
+                openssl pkeyutl -verify -pubin -inkey /tmp/pub.pem -rawin -in "$f" -sigfile "$f.mldsa65.sig" >/dev/null
+              done
+              rm -f /tmp/key.pem'
           ls -l out
       - name: Attest SBOM provenance
         if: startsWith(github.ref, 'refs/tags/')

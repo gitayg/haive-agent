@@ -65,3 +65,9 @@ jobs:
         run: cargo install --locked cargo-deny --version 0.20.2
       - name: cargo deny check advisories bans sources
         run: cargo deny check advisories bans sources
+      # Every ignored advisory must have a VEX statement (and vice versa), so the signed
+      # SBOM's exploitability claims never drift from the deny.toml policy.
+      - name: VEX in sync with deny.toml
+        run: python3 scripts/merge_vex.py --check
+      - name: VEX merge self-test
+        run: python3 scripts/merge_vex.py --selftest
