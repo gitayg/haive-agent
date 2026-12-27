@@ -28,6 +28,7 @@ mod lanpass;
 mod logfile;
 mod logsearch;
 mod opchat;
+mod sshcli;
 mod persistence;
 mod wakelock;
 mod workspace;
@@ -564,6 +565,11 @@ pub(crate) fn agent_main() {
     if std::env::var_os(relaycred::ENV_RESTART).is_some() {
         SELF_RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
         std::env::remove_var(relaycred::ENV_RESTART);
+    }
+    // #43 `it-ai ssh …` — an interactive terminal to a device over the shell relay.
+    // Intercepted before clap, which does not know this subcommand.
+    if std::env::args().nth(1).as_deref() == Some("ssh") {
+        std::process::exit(sshcli::run(&std::env::args().skip(2).collect::<Vec<_>>()));
     }
     // Root's half of `elevate`; its arguments are the agent's own after the first two.
     let mut raw = std::env::args().skip(1);
