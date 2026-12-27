@@ -159,6 +159,8 @@ pub fn op_of(method: &str, path: &str, body: &[u8]) -> Op {
         }
         "/frame" | "/screen" | "/displays" => simple("screenshot", "screenshot", String::new()),
         "/logsearch" => simple("logs", "logs", query_param(query, "q")),
+        "/chat/log" => simple("logs", "logs", String::new()),
+        "/chat/push" => simple("input", "input", String::new()),
         "/camera" => simple("camera", "camera", String::new()),
         "/sas" | "/input" => simple("input", "input", String::new()),
         "/wol" => simple("wake", "wake", String::new()),

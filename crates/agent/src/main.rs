@@ -27,6 +27,7 @@ mod jobs;
 mod lanpass;
 mod logfile;
 mod logsearch;
+mod opchat;
 mod persistence;
 mod wakelock;
 mod workspace;

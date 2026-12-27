@@ -218,6 +218,29 @@ fn ai_forward(req: &mut Request, endpoint: &str) -> Resp {
     }
 }
 
+/// #50 — the loopback page the person at the device uses to chat with the operator.
+const OPCHAT_PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>IT-AI — Chat with support</title>
+<style>body{font-family:system-ui,sans-serif;margin:0;background:#0f1115;color:#e8e8e8;display:flex;flex-direction:column;height:100vh}
+header{padding:12px 16px;background:#161a22;font-weight:600;border-bottom:1px solid #2b3346}
+#log{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:8px}
+.m{max-width:75%;padding:8px 12px;border-radius:12px;line-height:1.35;white-space:pre-wrap;word-break:break-word}
+.operator{align-self:flex-start;background:#223056}
+.user{align-self:flex-end;background:#2a7d4f}
+.who{font-size:11px;opacity:.7;margin-bottom:2px}
+form{display:flex;gap:8px;padding:12px;border-top:1px solid #2b3346;background:#161a22}
+input{flex:1;background:#0f1115;color:#e8e8e8;border:1px solid #2b3346;border-radius:8px;padding:10px}
+button{background:#2a7d4f;color:#fff;border:0;border-radius:8px;padding:10px 16px;font-weight:600;cursor:pointer}</style></head>
+<body><header>Chat with your IT support</header><div id="log"></div>
+<form id="f"><input id="t" placeholder="Type a message to support…" autocomplete="off"><button>Send</button></form>
+<script>
+var seq=0,log=document.getElementById('log');
+function esc(s){var d=document.createElement('div');d.textContent=s;return d.innerHTML;}
+function add(m){var el=document.createElement('div');el.className='m '+(m.from==='operator'?'operator':'user');el.innerHTML='<div class="who">'+(m.from==='operator'?'Support':'You')+'</div>'+esc(m.text);log.appendChild(el);log.scrollTop=log.scrollHeight;}
+function poll(){fetch('/chat/log?since='+seq).then(function(r){return r.json();}).then(function(j){(j.messages||[]).forEach(function(m){add(m);if(m.seq>seq)seq=m.seq;});}).catch(function(){});}
+document.getElementById('f').addEventListener('submit',function(e){e.preventDefault();var t=document.getElementById('t');var v=t.value.trim();if(!v)return;t.value='';fetch('/chat/reply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:v})}).then(poll);});
+poll();setInterval(poll,2000);
+</script></body></html>"#;
+
 const CHAT_PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>IT-AI — IT Assistant</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
@@ -546,6 +569,8 @@ fn privileged_path(path: &str) -> bool {
             | "/screen"
             | "/displays"
             | "/logsearch"
+            | "/chat/push"
+            | "/chat/log"
             | "/sas"
             | "/camera"
             | "/stream"
@@ -738,6 +763,33 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
     let resp = match (&method, path.as_str()) {
         (Method::Get, "/") => Response::from_string(PAGE).with_header(hdr("Content-Type", "text/html")),
         (Method::Get, "/chat") => Response::from_string(CHAT_PAGE).with_header(hdr("Content-Type", "text/html")),
+        (Method::Get, "/opchat") if is_local => Response::from_string(OPCHAT_PAGE).with_header(hdr("Content-Type", "text/html; charset=utf-8")),
+        (Method::Post, "/chat/push") => {
+            let mut b = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 16 * 1024), &mut b);
+            let text = serde_json::from_str::<serde_json::Value>(&b).ok().and_then(|v| v.get("text").and_then(|t| t.as_str()).map(String::from)).unwrap_or_default();
+            if text.trim().is_empty() {
+                json_resp(&serde_json::json!({"ok": false, "error": "empty message"}), 400)
+            } else {
+                let m = crate::opchat::push_operator(text.trim());
+                json_resp(&serde_json::json!({"ok": true, "seq": m.seq}), 200)
+            }
+        }
+        (Method::Get, "/chat/log") => {
+            let since = query_val(&url, "since").and_then(|s| s.parse().ok()).unwrap_or(0);
+            json_resp(&serde_json::json!({"ok": true, "messages": crate::opchat::since(since)}), 200)
+        }
+        (Method::Post, "/chat/reply") if is_local => {
+            let mut b = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 16 * 1024), &mut b);
+            let text = serde_json::from_str::<serde_json::Value>(&b).ok().and_then(|v| v.get("text").and_then(|t| t.as_str()).map(String::from)).unwrap_or_default();
+            if text.trim().is_empty() {
+                json_resp(&serde_json::json!({"ok": false}), 400)
+            } else {
+                let m = crate::opchat::push_user(text.trim());
+                json_resp(&serde_json::json!({"ok": true, "seq": m.seq}), 200)
+            }
+        }
         (Method::Get, "/request-admin") => Response::from_string(REQUEST_ADMIN_PAGE).with_header(hdr("Content-Type", "text/html")),
         (Method::Post, "/request-admin") => request_admin_forward(&mut req),
         (Method::Post, "/ai/chat") => ai_chat_forward(&mut req),
