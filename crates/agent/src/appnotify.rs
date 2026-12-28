@@ -205,9 +205,13 @@ fn close_window(n: &mut Notifier) {
 /// A small, borderless Chromium `--app` window. Mirrors Monitor's launcher but
 /// sized rather than kiosk. Returns the browser child, or None if none launched.
 fn spawn_window(url: &str) -> Option<std::process::Child> {
+    let corner = corner_position();
     for (exe, base) in window_candidates() {
         let mut args = base;
         args.push(format!("--window-size={WIN_W},{WIN_H}"));
+        if let Some((x, y)) = corner {
+            args.push(format!("--window-position={x},{y}"));
+        }
         args.push("--no-first-run".into());
         args.push("--no-default-browser-check".into());
         args.push(format!("--app={url}"));
@@ -225,6 +229,30 @@ fn spawn_window(url: &str) -> Option<std::process::Child> {
             return Some(child);
         }
     }
+    None
+}
+
+/// Top-left point to place the window so it sits at the bottom-right of the
+/// primary monitor's work area (above the taskbar), with a small margin. Chrome
+/// clamps the window on-screen, so an approximate point on a scaled display is
+/// fine. `None` (centered) when the work area can't be read or off Windows.
+#[cfg(windows)]
+fn corner_position() -> Option<(i32, i32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut r as *mut RECT).cast(), 0) };
+    if ok == 0 || r.right <= r.left || r.bottom <= r.top {
+        return None;
+    }
+    let margin = 16i32;
+    let x = (r.right - WIN_W as i32 - margin).max(r.left);
+    let y = (r.bottom - WIN_H as i32 - margin).max(r.top);
+    Some((x, y))
+}
+
+#[cfg(not(windows))]
+fn corner_position() -> Option<(i32, i32)> {
     None
 }
 
