@@ -865,6 +865,21 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
             json_resp(&serde_json::json!({"ok": ok}), if ok { 200 } else { 403 })
         }
         (Method::Get, "/monitor/view") if is_local => Response::from_string(crate::monitor::PAGE).with_header(hdr("Content-Type", "text/html; charset=utf-8")),
+        // App-update notification (loopback-only, key-gated): the small window the
+        // agent opens on the device while winget updates an app.
+        (Method::Get, "/notify/view") if is_local => Response::from_string(crate::appnotify::PAGE).with_header(hdr("Content-Type", "text/html; charset=utf-8")),
+        (Method::Get, "/notify/state") if is_local => match crate::appnotify::state_json(&query_val(&url, "k").unwrap_or_default()) {
+            Some(j) => Response::from_string(j).with_header(hdr("Content-Type", "application/json")),
+            None => Response::from_string(String::new()).with_status_code(403),
+        },
+        (Method::Post, "/notify/mute") if is_local => {
+            if crate::appnotify::valid_key(&query_val(&url, "k").unwrap_or_default()) {
+                crate::appnotify::set_muted(query_val(&url, "on").as_deref() == Some("1"));
+                json_resp(&serde_json::json!({"ok": true}), 200)
+            } else {
+                json_resp(&serde_json::json!({"ok": false}), 403)
+            }
+        }
         (Method::Get, "/monitor/events") if is_local => {
             let k = query_val(&url, "k").unwrap_or_default();
             let after = query_val(&url, "after").and_then(|a| a.parse().ok()).unwrap_or(0);
@@ -1919,6 +1934,9 @@ fn exec_ep(body: &str, cfg: &Config) -> Resp {
     }
 
     // Run-and-capture, but bounded: wait on a worker thread and time out + kill.
+    // If this is a winget app update, show the person at the device a progress row
+    // for it; the guard marks it done (or failed, if dropped on an error path).
+    let note = crate::appnotify::maybe_begin(&cmd);
     let mut capc = shell_command(&cmd);
     capc.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     #[cfg(windows)]
@@ -1937,16 +1955,21 @@ fn exec_ep(body: &str, cfg: &Config) -> Resp {
         let _ = tx.send(crate::reap::wait_with_output(child));
     });
     match rx.recv_timeout(std::time::Duration::from_secs(timeout)) {
-        Ok(Ok(o)) => json_resp(
-            &serde_json::json!({
-                "ok": true,
-                "code": o.status.code().unwrap_or(-1),
-                "stdout": clip_output(&o.stdout),
-                "stderr": clip_output(&o.stderr),
-                "truncated": o.stdout.len() > MAX_EXEC_OUTPUT || o.stderr.len() > MAX_EXEC_OUTPUT,
-            }),
-            200,
-        ),
+        Ok(Ok(o)) => {
+            if let Some(g) = note {
+                g.finish(o.status.success());
+            }
+            json_resp(
+                &serde_json::json!({
+                    "ok": true,
+                    "code": o.status.code().unwrap_or(-1),
+                    "stdout": clip_output(&o.stdout),
+                    "stderr": clip_output(&o.stderr),
+                    "truncated": o.stdout.len() > MAX_EXEC_OUTPUT || o.stderr.len() > MAX_EXEC_OUTPUT,
+                }),
+                200,
+            )
+        }
         Ok(Err(e)) => json_resp(&serde_json::json!({"ok": false, "error": e.to_string()}), 500),
         Err(_) => {
             kill_pid(id);

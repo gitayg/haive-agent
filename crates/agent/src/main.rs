@@ -79,6 +79,7 @@ mod winbootstrap;
 mod winupdate;
 mod enrollprompt;
 mod monitor;
+mod appnotify;
 mod netname;
 mod pqhub;
 
