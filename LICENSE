@@ -1,21 +1,128 @@
-MIT License
+MoorAI Source Review License 1.0
 
-Copyright (c) 2024-2026 Itay Glick
+Copyright (c) 2024-2026 Itay Glick ("Licensor"). All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+PLAIN-LANGUAGE SUMMARY (not a substitute for the terms below)
+This is NOT an open-source license, and it is NOT a "source-available"
+license of the Elastic/BSL kind. The source code of the MoorAI Agent
+("itai") is published for one reason only: so that you can read, review,
+audit, and verify exactly what runs on your machines. You may look. You
+may not copy it, change it, build it, run it, redistribute it, resell it,
+or use it — in production or internally — except by running the official
+signed build that Licensor distributes, under Licensor's separate
+commercial license. If you want any right beyond reading, contact
+hello@moorai.dev.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+-------------------------------------------------------------------------
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+1. DEFINITIONS
+
+   "Software" means the MoorAI Agent (also known as "itai"), including its
+   MCP server and command-line interface, in source form, together with
+   any documentation and files published in this repository.
+
+   "Source" means the human-readable source code of the Software made
+   available in this repository.
+
+   "Official Build" means a binary of the Software compiled, signed, and
+   distributed by Licensor.
+
+   "You" (or "Your") means the individual or entity exercising the
+   permissions granted by this License.
+
+2. GRANT (REVIEW ONLY)
+
+   Subject to Your compliance with this License, Licensor grants You a
+   limited, worldwide, royalty-free, non-exclusive, non-transferable,
+   non-sublicensable, revocable license to access, view, read, and
+   internally display the Source solely for the purpose of evaluating,
+   auditing, reviewing, and verifying the security, behavior, and quality
+   of the Software.
+
+   Any temporary or incidental copying strictly necessary to view the
+   Source (for example, a local clone or your browser's cache) is
+   permitted only as part of, and for the duration of, such review.
+
+3. RESTRICTIONS
+
+   Except as expressly and unambiguously permitted in Section 2, You may
+   NOT, in whole or in part:
+
+   (a) copy, reproduce, store, or retain the Source beyond what Section 2
+       permits;
+   (b) modify, adapt, translate, or create derivative works of the
+       Source or the Software;
+   (c) compile, assemble, build, or otherwise produce any executable or
+       binary from the Source;
+   (d) run, execute, deploy, or operate the Source, or any build made
+       from it, for any purpose, including internal, personal,
+       evaluation, or production use;
+   (e) use the Software other than by running an Official Build under a
+       separate, valid commercial license from Licensor;
+   (f) distribute, publish, disclose, transmit, sublicense, sell, rent,
+       lease, loan, or otherwise make the Source available to any third
+       party;
+   (g) use the Source or Software to design, develop, train, or improve
+       any product, service, dataset, or model that competes with the
+       Software or with Licensor;
+   (h) remove, obscure, or alter any copyright, license, trademark, or
+       other proprietary notice in the Source; or
+   (i) remove, disable, circumvent, or interfere with any license-key,
+       entitlement, or similar functionality in the Software or an
+       Official Build.
+
+4. USE OF THE SOFTWARE
+
+   This License grants no right to use the Software itself. Operation of
+   the Software is permitted only by running an Official Build, and is
+   governed solely by the separate commercial license or end-user license
+   agreement that accompanies that Official Build. Nothing in this License
+   grants any such right.
+
+5. OWNERSHIP AND RESERVATION OF RIGHTS
+
+   The Software and Source are licensed, not sold. Licensor retains all
+   right, title, and interest in and to the Software and Source,
+   including all intellectual property rights. All rights not expressly
+   granted in Section 2 are reserved by Licensor.
+
+6. NO TRADEMARK OR PATENT LICENSE
+
+   This License does not grant permission to use the trade names,
+   trademarks, service marks, or product names of Licensor, except as
+   required for reasonable and customary reference to the Software. No
+   patent rights are granted under this License.
+
+7. TERMINATION
+
+   This License and the permissions in Section 2 terminate automatically
+   and immediately if You breach any term of this License. Upon
+   termination You must cease all access to the Source and delete any
+   copies made under Section 2. Sections 3 through 10 survive termination.
+
+8. NO WARRANTY
+
+   THE SOURCE AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+   KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+   OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, AND
+   NON-INFRINGEMENT.
+
+9. LIMITATION OF LIABILITY
+
+   TO THE MAXIMUM EXTENT PERMITTED BY LAW, IN NO EVENT SHALL LICENSOR BE
+   LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION
+   OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION
+   WITH THE SOURCE OR SOFTWARE OR ITS REVIEW.
+
+10. GENERAL
+
+    If any provision of this License is held unenforceable, that provision
+    shall be limited or eliminated to the minimum extent necessary so that
+    the remainder of this License remains in effect. Licensor may publish
+    revised versions of this License; the version accompanying a given
+    release of the Source governs that release. This License is the entire
+    agreement between You and Licensor regarding the Source.
+
+For any use beyond review under this License — including running,
+building, redistributing, or licensing the Software — contact
+hello@moorai.dev.

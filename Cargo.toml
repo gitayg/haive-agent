@@ -6,7 +6,7 @@ exclude = ["vendor/boringtun", "vendor/tiny_http", "vendor/ureq"]
 [workspace.package]
 version = "3.56.0"
 edition = "2021"
-license = "MIT"
+license-file = "LICENSE"
 
 # boringtun 0.7.1 as published, plus one patch (vendor/boringtun/src/device/mod.rs, marked
 # "IT-AI patch"): a kernel without IPv6 (ipv6.disable=1) refuses AF_INET6 sockets, and 0.7.1

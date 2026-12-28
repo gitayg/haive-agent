@@ -2,7 +2,7 @@
 name = "it-ai-gov"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 description = "Strict governance (docs/PQ-CHANNEL.md section 6): the signed policy, the shared classifier, sealed approvals and the sealed audit chain"
 
 [features]

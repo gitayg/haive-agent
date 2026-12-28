@@ -1,6 +1,6 @@
 # IT-AI — endpoint agent
 
-Open-source endpoint client for **IT-AI** — a self-hosted, LAN-first + reverse-tunnel
+Endpoint client for **IT-AI** — a self-hosted, LAN-first + reverse-tunnel
 remote-administration hub. This repo holds the three pieces that run **on your machines** (the
 hub itself is separate and private):
 
@@ -10,7 +10,7 @@ hub itself is separate and private):
 | `it-ai-mcp` | `crates/mcp` | an MCP server your coding agent (Claude Code, etc.) talks to, to drive the fleet |
 | `itai` | `crates/cli` | a small command-line client for the hub |
 
-Everything here is **MIT** and built in public CI. Nothing phones home to a hardcoded host:
+The source here is **published for audit under the MoorAI Source Review License** (review-only — not open source), and built in public CI. Nothing phones home to a hardcoded host:
 the hub URL and any token are runtime parameters (`--relay <url>` with `--relay-token htok_…`
 or `HIVE_RELAY_TOKEN` for the agent, `HAIVE_HUB` for the MCP and CLI) — there are no embedded
 endpoints or secrets.
@@ -1697,4 +1697,4 @@ once, put your Developer ID certificate's name in `macos/.signing-identity`, the
 
 ## License
 
-MIT. See `LICENSE`.
+**MoorAI Source Review License 1.0** — the source is published for audit only: read and verify every line, but no copying, modifying, building, running, redistribution or resale. You run the official signed build. See `LICENSE`.

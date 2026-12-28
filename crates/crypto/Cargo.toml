@@ -2,7 +2,7 @@
 name = "it-ai-crypto"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 # Every cryptographic call in the agent, `itai` and `it-ai-mcp` goes through this crate, so the FIPS
 # build (`--features fips`) swaps the implementation in one place: docs/FIPS-MODE.md.
