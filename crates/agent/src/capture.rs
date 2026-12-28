@@ -27,6 +27,14 @@ pub struct Frame {
 /// service, so the operator sees THIS instead of "helper exited 1".
 pub const NO_DISPLAY: &str = "no active display — the screen is off, the laptop lid is closed, or no monitor is attached, so Windows has no desktop image to capture. Open the lid or attach a display, then retry. (Everything else on this device still works.)";
 
+/// Why a capture failed when a display IS attached but Windows is showing the
+/// secure desktop: the lock screen or the sign-in screen. LogonUI owns that
+/// desktop and it holds no user content, so Desktop Duplication and a GDI copy
+/// both fail — a baffling plain "capture failed" otherwise. Both the session-0
+/// helper path (`winsession::capture_once`) and the live-session grab return this.
+#[cfg(windows)]
+pub const LOCKED: &str = "the device is locked or at the Windows sign-in screen — Windows is showing the secure desktop, which has no user content to capture. Sign in or unlock the device, then retry. (Everything else on this device still works.)";
+
 /// True when no physical display is attached (see `winprobe::no_display`). WMI is
 /// machine-wide, so this is valid from any session — including a session-0
 /// service, unlike the desktop-scoped GetSystemMetrics(SM_CMONITORS), which still

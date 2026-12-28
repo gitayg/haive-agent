@@ -117,7 +117,7 @@ pub fn capture_once() -> Result<Vec<u8>, String> {
     // A locked desktop has nothing to capture — say so plainly instead of
     // spawning a helper that can only fail.
     if workstation_locked() {
-        return Err("workstation is locked — unlock the screen to capture".into());
+        return Err(crate::capture::LOCKED.into());
     }
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let dir = public_dir();
@@ -129,7 +129,7 @@ pub fn capture_once() -> Result<Vec<u8>, String> {
     unsafe { run_in_active_session(&cmdline) }.map_err(|e| {
         // It can lock between the check and the grab.
         if workstation_locked() {
-            "workstation is locked — unlock the screen to capture".to_string()
+            crate::capture::LOCKED.to_string()
         } else {
             e
         }

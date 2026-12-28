@@ -5,7 +5,7 @@
 // the portal ScreenCast fallback on GNOME/KDE, and GDI as the last resort on Windows.
 use super::Grabber;
 #[cfg(windows)]
-use super::{no_display, NO_DISPLAY};
+use super::{no_display, LOCKED, NO_DISPLAY};
 use xcap::Monitor;
 
 /// Last-resort Windows capture: a plain GDI BitBlt of the screen DC.
@@ -135,6 +135,15 @@ impl Grabber {
         #[cfg(windows)]
         if no_display() {
             return Err(NO_DISPLAY.to_string());
+        }
+        // A panel is attached but DXGI and GDI both failed. In a live (non-session-0)
+        // session the usual cause is the lock / sign-in screen: LogonUI owns the
+        // secure desktop and a user-session process can't copy it. Name it instead of
+        // a bare "capture failed" — the same check winsession::capture_once makes on
+        // the service path.
+        #[cfg(windows)]
+        if crate::winsession::workstation_locked() {
+            return Err(LOCKED.to_string());
         }
         Err("capture failed".to_string())
     }
