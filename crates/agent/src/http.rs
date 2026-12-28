@@ -571,6 +571,7 @@ fn privileged_path(path: &str) -> bool {
             | "/logsearch"
             | "/isolate"
             | "/discover"
+            | "/identify"
             | "/chat/push"
             | "/chat/log"
             | "/sas"
@@ -802,6 +803,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Get, "/logsearch") => logsearch_ep(&url),
         (Method::Post, "/isolate") => isolate_ep(&url),
         (Method::Post, "/discover") => discover_ep(&mut req),
+        (Method::Post, "/identify") => identify_ep(&mut req),
         (Method::Post, "/sas") => sas_ep(),
         (Method::Get, "/camera") => camera_ep(&url, cfg),
         (Method::Post, "/input") => {
@@ -1485,6 +1487,27 @@ fn discover_ep(req: &mut Request) -> Resp {
         Ok(hosts) => json_resp(&serde_json::json!({"ok": true, "count": hosts.len(), "hosts": hosts}), 200),
         Err(e) => json_resp(&serde_json::json!({"ok": false, "error": e}), 400),
     }
+}
+
+/// On-demand deep identification of ONE neighbour. The hub posts the target address, the
+/// network class it was seen on, and the open ports an earlier sweep found; the probe reads
+/// SSDP/mDNS/HTTP to say what the device is. It refuses a non-local target and never actively
+/// probes an OT-class host (identify.rs enforces both).
+fn identify_ep(req: &mut Request) -> Resp {
+    let mut b = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 4 * 1024), &mut b);
+    let v: serde_json::Value = serde_json::from_str(&b).unwrap_or_default();
+    let Some(ip) = v.get("ip").and_then(|x| x.as_str()).and_then(|s| s.parse::<std::net::Ipv4Addr>().ok()) else {
+        return json_resp(&serde_json::json!({"ok": false, "error": "identify needs an IPv4 \"ip\""}), 400);
+    };
+    let class = crate::netscan::NetClass::parse(v.get("class").and_then(|x| x.as_str()).unwrap_or("home"));
+    let ports: Vec<u16> = v
+        .get("ports")
+        .and_then(|x| x.as_array())
+        .map(|a| a.iter().filter_map(|p| p.as_u64().map(|n| n as u16)).collect())
+        .unwrap_or_default();
+    let id = crate::identify::identify(ip, class, &ports);
+    json_resp(&serde_json::json!({"ok": true, "identity": id}), 200)
 }
 
 /// #47 — the attached monitors so an operator can choose which screen to view.

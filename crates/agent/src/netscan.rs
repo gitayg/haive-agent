@@ -75,7 +75,7 @@ impl NetClass {
             NetClass::It => IT_PORTS,
         }
     }
-    fn is_passive(self) -> bool {
+    pub fn is_passive(self) -> bool {
         matches!(self, NetClass::Ot)
     }
 }
@@ -137,6 +137,13 @@ impl Cidr {
 /// True if `ip` is inside any of the allowed blocks.
 pub fn in_any(ip: Ipv4Addr, allowed: &[Cidr]) -> bool {
     allowed.iter().any(|c| c.contains(ip))
+}
+
+/// True if `ip` is on one of this device's own IPv4 subnets. The on-demand identify probe
+/// (identify.rs) uses this to refuse any target the hub names that is not actually on a
+/// local network — the same floor that keeps a sweep inside the device's own space.
+pub fn is_local_ipv4(ip: Ipv4Addr) -> bool {
+    local_subnets().iter().any(|c| c.contains(ip))
 }
 
 /// Whether the current Wi-Fi network satisfies an SSID allow-list. Fail-closed: when the
