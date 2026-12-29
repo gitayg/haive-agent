@@ -91,7 +91,7 @@ wmi = { version = "0.14", default-features = false }
 # can follow. Best-effort: if the GUI can't init (Session 0 service, no desktop),
 # the tray thread just exits and the agent keeps running headless.
 tray-icon = "0.19"
-tao = "0.30"
+tao = "0.37.3"
 wry = "0.45"
 # Session 0 isolation: a SYSTEM service can't reach the interactive desktop, so
 # screen capture is delegated to a one-shot run inside the active user's session.
@@ -150,7 +150,7 @@ windows = { version = "0.59", features = [
 # tree (transitive), so this adds no new system libs beyond libpipewire — which
 # every Wayland desktop already ships.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = "5"
+zbus = "5.19.1"
 pipewire = { version = "0.9", optional = true }
 # VPN exit (vpn.rs): Cloudflare's userspace WireGuard (BSD-3-Clause), used when
 # the kernel has no WireGuard module (Jetson/Tegra, some WSL2 and container
