@@ -24,10 +24,13 @@ mod hubmove;
 mod instance;
 mod input;
 mod jobs;
+mod kvm;
 mod lanpass;
 mod isolate;
 mod netscan;
 mod identify;
+mod fingerprint;
+mod snmp;
 mod logfile;
 mod logsearch;
 mod opchat;
@@ -436,6 +439,9 @@ pub(crate) fn live_metrics() -> serde_json::Value {
         for (k, v) in u {
             obj.insert(k.clone(), v.clone());
         }
+    }
+    if let (Some(obj), Some(k)) = (m.as_object_mut(), kvm::report()) {
+        obj.insert("kvm".into(), k);
     }
     // Merge in who's-at-the-machine (logged_in / session_user / idle_secs / active).
     if let (Some(obj), Some(p)) = (m.as_object_mut(), presence::snapshot().as_object()) {

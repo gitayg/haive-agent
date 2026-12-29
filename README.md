@@ -615,6 +615,17 @@ controller, a 3.24.0+ agent and a 3.43.0+ hub, the LAN-direct certificate chain.
   post-quantum), as the ed25519 key's is;
 - the macOS app's code signature (Apple), and Authenticode on Windows.
 
+### Looking at other devices on the network
+
+The hub can ask an agent to map a network (`POST /discover`) and to identify one address (`POST /identify`,
+`POST /fingerprint`). Both are for the privileged path only, and the networks and the mode come from the hub's admin:
+`passive` sends nothing, `map` opens connections to a few ports, `fingerprint` also asks each device for its model and
+firmware. An unknown mode counts as passive, and of two entries that cover an address the more careful one counts.
+`fingerprint.rs` only reads: SNMP v1/v2c GET and GETNEXT, IPP, ONVIF and device information pages, Siemens S7
+identification (SZL), Modbus 43/14 and EtherNet/IP ListIdentity. It guesses no password beyond the SNMP community
+`public`; logins the hub passes are tried once each, and web passwords only against a digest challenge. The FIPS
+build has no MD5, so it answers no MD5 digest challenge. Tested against simulated devices, not yet against real ones.
+
 ## Approvals, tiers and dry runs
 
 From hub 3.18.0 the hub sorts every `/m` action into a tier before anything reaches a device, and
@@ -1143,6 +1154,10 @@ end sealed, so the hub cannot put itself in between. It says which way it took; 
 losing a connection. `itai` still checks in through the hub every 30 s, so revoking its token ends a direct
 proxy too; so does the hub being away for 2 minutes. `--relay` never goes direct. Each end sees the other's
 IP address, and the hub's UDP port sees both.
+3.59.0: reads the model, firmware and weak settings of other devices on the network, IT and OT, when the hub's admin
+turns that on for the network ("Looking at other devices on the network"). A sweep tries one port per address first and
+the rest only where something is there. A KVM appliance reports itself to the hub.
+
 3.58.0: Remote control goes straight over the LAN. When the browser and the device are on one network,
 the live screen, mouse and keyboard use a WebRTC data channel (as the dashboard shell does since
 3.36.0) and no longer pass through the hub, with "LAN direct" in the viewer's status line. The hub

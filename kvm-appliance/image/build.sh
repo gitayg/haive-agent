@@ -21,7 +21,7 @@ mkdir -p "$WORK"
 cd "$WORK"
 
 need() { command -v "$1" >/dev/null || { echo "missing tool: $1" >&2; exit 1; }; }
-for t in qemu-aarch64-static xz losetup parted sgdisk e2fsck resize2fs rsync curl partprobe; do need "$t"; done
+for t in openssl qemu-aarch64-static xz losetup parted sgdisk e2fsck resize2fs rsync curl partprobe; do need "$t"; done
 
 base_xz="base.img.xz"; base_img="base.img"
 [ -f "$base_xz" ] || curl -fL "$BASE_URL" -o "$base_xz"
@@ -64,6 +64,8 @@ mkdir -p "$MNT/opt/kvm"
 rsync -a --delete --exclude image/build "$REPO/" "$MNT/opt/kvm/"
 install -D -m0644 "$REPO/system/kvm-gadget.service"  "$MNT/etc/systemd/system/kvm-gadget.service"
 install -D -m0644 "$REPO/system/kvm-gateway.service" "$MNT/etc/systemd/system/kvm-gateway.service"
+install -D -m0644 "$REPO/system/kvm-enroll.service"  "$MNT/etc/systemd/system/kvm-enroll.service"
+bash "$HERE/fetch-agent.sh" "$MNT/usr/local/bin/it-ai"
 rsync -a "$REPO/image/overlay/" "$MNT/"            # /etc/kvm/*, modules-load, firstboot unit
 chmod +x "$MNT"/opt/kvm/system/*.sh "$MNT"/opt/kvm/image/customize-rootfs.sh
 

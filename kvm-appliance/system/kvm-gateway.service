@@ -1,8 +1,8 @@
 [Unit]
 Description=HaiveKVM gateway (web UI, HID, virtual media, video)
-After=network-online.target kvm-gadget.service
+After=network-online.target kvm-gadget.service kvm-firstboot.service
 Wants=network-online.target
-Requires=kvm-gadget.service
+Requires=kvm-gadget.service kvm-firstboot.service
 
 [Service]
 Type=simple

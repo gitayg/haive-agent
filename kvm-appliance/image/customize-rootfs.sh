@@ -42,9 +42,16 @@ grep -q configfs /etc/fstab || echo "none /sys/kernel/config configfs defaults 0
 # Left as a documented step because it is board/kernel-revision specific.
 
 # --- services ---
-systemctl enable kvm-gadget.service kvm-gateway.service kvm-firstboot.service
-# If a HaiveControl agent is baked in, enable it too (management plane).
-[ -f /etc/systemd/system/haive-agent.service ] && systemctl enable haive-agent.service || true
+systemctl enable kvm-gadget.service kvm-gateway.service kvm-firstboot.service kvm-enroll.service
+# The agent (build.sh put it there, signature checked) starts once the board is enrolled.
+/usr/local/bin/it-ai --version
+ln -sf /opt/kvm/system/kvm-enroll.sh /usr/local/bin/kvm-enroll
+chmod 600 /etc/kvm/gateway.env
+
+# Each board makes its own at first boot. The hub tells devices apart by the machine id, so two
+# boards flashed from one image must not share it (nor their SSH host keys).
+truncate -s 0 /etc/machine-id
+rm -f /var/lib/dbus/machine-id /etc/ssh/ssh_host_*
 
 # --- hostname / identity ---
 echo "haive-kvm" > /etc/hostname

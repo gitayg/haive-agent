@@ -6,6 +6,7 @@
 #   POST /api/video/start|stop
 #   POST /api/media/attach|eject|upload|drop
 from __future__ import annotations
+import hmac
 import json
 import os
 import tempfile
@@ -22,11 +23,11 @@ WEB_DIR = os.environ.get("KVM_WEB_DIR", "/opt/kvm/web")
 
 def _authed(request: web.Request) -> bool:
     if not config.AUTH_TOKEN:
-        return True
+        return config.AUTH_OPEN
     tok = (request.headers.get("X-KVM-Token")
            or request.query.get("token")
            or request.cookies.get("kvm_token", ""))
-    return tok == config.AUTH_TOKEN
+    return hmac.compare_digest(tok.encode(), config.AUTH_TOKEN.encode())
 
 
 @web.middleware
@@ -76,9 +77,22 @@ async def ws_hid(request):
     return ws
 
 
+async def signal(request):
+    """Whether a picture arrives from the target, as ustreamer sees it."""
+    url = f"http://127.0.0.1:{config.USTREAMER_PORT}/state"
+    try:
+        async with request.app["http"].get(url, timeout=aiohttp.ClientTimeout(total=1)) as r:
+            return bool((await r.json())["result"]["source"]["online"])
+    except (aiohttp.ClientError, TimeoutError, KeyError, TypeError, ValueError):
+        return False
+
+
 async def health(request):
+    # Open to anyone who can reach the port, so only what the hub shows about the box.
+    if not _authed(request):
+        return web.json_response({"ok": True, "service": "haive-kvm", "video": {"signal": await signal(request)}})
     return web.json_response({"ok": True, "service": "haive-kvm",
-                              "video": request.app["video"].info(),
+                              "video": {**request.app["video"].info(), "signal": await signal(request)},
                               "media": media.status()})
 
 

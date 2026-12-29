@@ -103,3 +103,39 @@ pub fn lan_client_config(ca: &[u8], ca_mldsa: Option<&[u8]>) -> Option<rustls::C
     assert_client(&cfg);
     Some(cfg)
 }
+
+/// A client that takes any certificate, for asking devices on the local network (cameras,
+/// printers, switches) what they are: they present self-signed ones. Whoever answers can claim
+/// anything, so use it only to read what is treated as a claim, and never send a secret over it.
+pub fn unverified_client() -> Arc<rustls::ClientConfig> {
+    let p = Arc::new(provider());
+    let cfg = rustls::ClientConfig::builder_with_provider(Arc::clone(&p))
+        .with_safe_default_protocol_versions()
+        .expect("the provider supports TLS 1.2 and 1.3")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AnyCert(p)))
+        .with_no_client_auth();
+    assert_client(&cfg);
+    Arc::new(cfg)
+}
+
+#[derive(Debug)]
+struct AnyCert(Arc<CryptoProvider>);
+
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+
+impl ServerCertVerifier for AnyCert {
+    fn verify_server_cert(&self, _: &CertificateDer, _: &[CertificateDer], _: &ServerName, _: &[u8], _: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+    fn verify_tls12_signature(&self, m: &[u8], c: &CertificateDer, d: &rustls::DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(m, c, d, &self.0.signature_verification_algorithms)
+    }
+    fn verify_tls13_signature(&self, m: &[u8], c: &CertificateDer, d: &rustls::DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(m, c, d, &self.0.signature_verification_algorithms)
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}

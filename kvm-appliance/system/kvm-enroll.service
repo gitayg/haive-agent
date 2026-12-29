@@ -1,0 +1,11 @@
+[Unit]
+Description=HaiveKVM enrollment from /etc/kvm/gateway.env (does nothing without KVM_ENROLL_TOKEN)
+After=network-online.target kvm-firstboot.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/kvm/system/kvm-enroll.sh --boot
+
+[Install]
+WantedBy=multi-user.target

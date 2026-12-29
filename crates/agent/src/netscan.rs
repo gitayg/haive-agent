@@ -35,7 +35,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 const HOME_PORTS: &[u16] = &[80, 443, 22, 445, 62078, 9100, 554];
 /// IT/corporate network: a fuller service probe for a better fingerprint.
 const IT_PORTS: &[u16] = &[22, 80, 443, 139, 445, 3389, 8080, 8443, 515, 631, 9100, 554, 62078];
-// OT/ICS networks are NEVER actively probed — see NetClass::Ot.
+/// OT network an admin set to be mapped: the industrial protocols and a web page, one connection
+/// at a time per host and few hosts at once (`Mode`). Passive OT networks get none of it.
+const OT_PORTS: &[u16] = &[80, 443, 102, 502, 44818];
+const OT_PARALLEL: usize = 8;
 
 /// How a network is treated. The classes decide the discovery method, so an operator scopes
 /// each subnet to what is safe for it.
@@ -45,10 +48,9 @@ pub enum NetClass {
     Home,
     /// IT / corporate LAN: a fuller active sweep.
     It,
-    /// OT / ICS / SCADA segment: PASSIVE ONLY. Active scanning can disrupt Modbus/BACnet and
-    /// other industrial gear, so nothing is ever sent to these hosts — they are read from the
-    /// address table alone. Full OT discovery is a specialised capability; this is the safe
-    /// floor: see, don't touch.
+    /// OT / ICS / SCADA segment. PASSIVE unless an admin sets this network to be mapped or
+    /// fingerprinted: active scanning can disrupt Modbus/BACnet and other industrial gear, so by
+    /// default nothing is ever sent to these hosts — they are read from the address table alone.
     Ot,
 }
 
@@ -67,16 +69,48 @@ impl NetClass {
             NetClass::Ot => "ot",
         }
     }
-    /// The ports this class is probed on. OT is empty: passive only, no packets sent.
+    /// The ports this class is probed on when its mode allows probing at all.
     fn ports(self) -> &'static [u16] {
         match self {
-            NetClass::Ot => &[],
+            NetClass::Ot => OT_PORTS,
             NetClass::Home => HOME_PORTS,
             NetClass::It => IT_PORTS,
         }
     }
-    pub fn is_passive(self) -> bool {
-        matches!(self, NetClass::Ot)
+    /// What is done on a network of this class when the admin said nothing.
+    pub fn default_mode(self) -> Mode {
+        if self == NetClass::Ot { Mode::Passive } else { Mode::Map }
+    }
+}
+
+/// How far discovery goes on a network, as the admin set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Mode {
+    /// Nothing is sent: hosts come from the address table.
+    Passive,
+    /// A TCP connect to a few ports says which hosts are there.
+    Map,
+    /// Also ask each host what it is, its firmware and its weak settings (fingerprint.rs).
+    Fingerprint,
+}
+
+impl Mode {
+    /// The mode the hub sent for a network, or the class's own. A word this version does not know
+    /// is taken as passive, the one that cannot do harm.
+    pub fn of(v: &serde_json::Value, class: NetClass) -> Mode {
+        match v.get("mode").map(|m| m.as_str().unwrap_or("?")) {
+            None | Some("") => class.default_mode(),
+            Some("map") => Mode::Map,
+            Some("fingerprint") => Mode::Fingerprint,
+            Some(_) => Mode::Passive,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Passive => "passive",
+            Mode::Map => "map",
+            Mode::Fingerprint => "fingerprint",
+        }
     }
 }
 
@@ -190,9 +224,11 @@ pub struct Host {
     pub open_ports: Vec<u16>,
     /// The class of the network it is on: "home", "it" or "ot".
     pub class: String,
-    /// True if an active probe found it; false if it is only in the address table (every OT
-    /// host is false — OT is never probed).
+    /// True if an active probe found it; false if it is only in the address table (every host
+    /// of a passive network is).
     pub active: bool,
+    /// How far its network may be discovered: "passive", "map" or "fingerprint".
+    pub mode: &'static str,
 }
 
 /// One admin-authorised network and how it should be discovered.
@@ -200,6 +236,7 @@ pub struct Host {
 pub struct ScopeNet {
     pub cidr: Cidr,
     pub class: NetClass,
+    pub mode: Mode,
 }
 
 /// The scope an admin authorised for this sweep, as delivered by the hub.
@@ -220,12 +257,12 @@ impl Scope {
             for n in arr {
                 let Some(cidr) = n.get("cidr").and_then(|c| c.as_str()).and_then(Cidr::parse) else { continue };
                 let class = n.get("class").and_then(|c| c.as_str()).map(NetClass::parse).unwrap_or(NetClass::Home);
-                nets.push(ScopeNet { cidr, class });
+                nets.push(ScopeNet { cidr, class, mode: Mode::of(n, class) });
             }
         }
         if let Some(arr) = v.get("allowed_cidrs").and_then(|x| x.as_array()) {
             for c in arr.iter().filter_map(|s| s.as_str()).filter_map(Cidr::parse) {
-                nets.push(ScopeNet { cidr: c, class: NetClass::Home });
+                nets.push(ScopeNet { cidr: c, class: NetClass::Home, mode: Mode::Map });
             }
         }
         let ssids = v.get("allowed_ssids").and_then(|x| x.as_array()).map(|a| {
@@ -234,8 +271,8 @@ impl Scope {
         Scope { nets, allowed_ssids: ssids }
     }
 
-    fn cidrs_of(&self, class: NetClass) -> Vec<Cidr> {
-        self.nets.iter().filter(|n| n.class == class).map(|n| n.cidr).collect()
+    fn cidrs_of(&self, class: NetClass, mode: Mode) -> Vec<Cidr> {
+        self.nets.iter().filter(|n| n.class == class && n.mode == mode).map(|n| n.cidr).collect()
     }
 }
 
@@ -243,8 +280,8 @@ impl Scope {
 /// scope is given and (if the admin restricted SSIDs) we are on an allowed Wi-Fi network.
 ///
 /// The method is chosen per network class. Home and IT networks get a bounded active TCP
-/// connect probe (gentler on home); OT segments are read from the address table only and
-/// never receive a packet. Nothing outside the local-interface ∩ allowed-CIDR intersection
+/// connect probe (gentler on home); OT segments are read from the address table only, unless
+/// the admin set that network's mode to map or fingerprint, and then get a slow, narrow one. Nothing outside the local-interface ∩ allowed-CIDR intersection
 /// is ever touched.
 pub fn discover(scope: &Scope) -> Result<Vec<Host>, String> {
     if scope.nets.is_empty() {
@@ -254,21 +291,37 @@ pub fn discover(scope: &Scope) -> Result<Vec<Host>, String> {
         return Err("not on an admin-allowed Wi-Fi network — discovery refused".into());
     }
     let local = local_subnets();
-    let arp = arp_table();
     let mut hosts = Vec::new();
     let mut emitted = std::collections::BTreeSet::new();
-    // OT first so a host in overlapping scopes is treated as the most cautious class.
-    for class in [NetClass::Ot, NetClass::It, NetClass::Home] {
-        let allowed = scope.cidrs_of(class);
+    // Passive first, then OT, so a host in overlapping scopes is treated the most cautious way.
+    let order = [Mode::Passive, Mode::Map, Mode::Fingerprint].into_iter().flat_map(|m| [NetClass::Ot, NetClass::It, NetClass::Home].map(|c| (c, m)));
+    let mut spared: Vec<Cidr> = vec![];
+    for (class, mode) in order {
+        let allowed = scope.cidrs_of(class, mode);
         if allowed.is_empty() {
             continue;
         }
-        let targets = scope_targets(&local, &allowed, MAX_HOSTS);
+        // An address in a more cautious network of the scope is never probed, seen or not.
+        let targets: Vec<Ipv4Addr> = scope_targets(&local, &allowed, MAX_HOSTS).into_iter().filter(|ip| !in_any(*ip, &spared)).collect();
+        spared.extend(&allowed);
         if targets.is_empty() {
             continue;
         }
-        // OT: passive — send nothing. Other classes: a bounded active probe.
-        let up = if class.is_passive() { BTreeMap::new() } else { probe(&targets, class.ports()) };
+        let parallel = if class == NetClass::Ot { OT_PARALLEL } else { PARALLEL };
+        let mut up = BTreeMap::new();
+        if mode != Mode::Passive {
+            // One port each first. These are addresses on our own link, so a host that is there
+            // then has an entry in the address table; the other ports are tried on those alone.
+            let (first, rest) = class.ports().split_at(1);
+            up = probe(&targets, first, parallel);
+            let there = arp_table();
+            let alive: Vec<Ipv4Addr> = targets.iter().copied().filter(|ip| there.is_empty() || up.contains_key(ip) || there.contains_key(&ip.to_string())).collect();
+            for (ip, ports) in probe(&alive, rest, parallel) {
+                up.entry(ip).or_insert_with(Vec::new).extend(ports);
+            }
+        }
+        // Read after the probe: connecting to a host is what puts it in the address table.
+        let arp = arp_table();
         for ip in &targets {
             if !emitted.insert(u32::from(*ip)) {
                 continue;
@@ -282,19 +335,19 @@ pub fn discover(scope: &Scope) -> Result<Vec<Host>, String> {
                 continue;
             }
             let vendor = oui_vendor(&mac).unwrap_or("").to_string();
-            hosts.push(Host { ip: key, mac, vendor, open_ports: ports.clone(), class: class.as_str().to_string(), active: !ports.is_empty() });
+            hosts.push(Host { ip: key, mac, vendor, open_ports: ports.clone(), class: class.as_str().to_string(), active: !ports.is_empty(), mode: mode.as_str() });
         }
     }
     Ok(hosts)
 }
 
 /// Bounded parallel TCP-connect probe over the given ports. Returns, per responding host, the
-/// ports that accepted a connection. Sends no data. Never called for an OT network.
-fn probe(targets: &[Ipv4Addr], ports: &'static [u16]) -> BTreeMap<Ipv4Addr, Vec<u16>> {
+/// ports that accepted a connection. Sends no data. Never called for a passive network.
+fn probe(targets: &[Ipv4Addr], ports: &'static [u16], parallel: usize) -> BTreeMap<Ipv4Addr, Vec<u16>> {
     let out = Arc::new(Mutex::new(BTreeMap::<Ipv4Addr, Vec<u16>>::new()));
     let queue = Arc::new(Mutex::new(targets.to_vec()));
     let mut handles = Vec::new();
-    let workers = PARALLEL.min(targets.len().max(1));
+    let workers = parallel.min(targets.len().max(1));
     for _ in 0..workers {
         let queue = Arc::clone(&queue);
         let out = Arc::clone(&out);
@@ -394,12 +447,13 @@ fn parse_arp(text: &str) -> BTreeMap<String, String> {
 }
 
 fn is_mac(t: &str) -> bool {
-    let parts: Vec<&str> = t.split(':').collect();
+    // Windows' arp writes aa-bb-cc-dd-ee-ff.
+    let parts: Vec<&str> = t.split([':', '-']).collect();
     parts.len() == 6 && parts.iter().all(|p| p.len() <= 2 && !p.is_empty() && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn normalize_mac(t: &str) -> String {
-    t.split(':').map(|p| format!("{:0>2}", p.to_lowercase())).collect::<Vec<_>>().join(":")
+    t.split([':', '-']).map(|p| format!("{:0>2}", p.to_lowercase())).collect::<Vec<_>>().join(":")
 }
 
 /// Best-effort manufacturer from a MAC's OUI (first 3 bytes). A small, common subset; an
@@ -532,20 +586,27 @@ mod tests {
         });
         let s = Scope::from_json(&v);
         assert_eq!(s.nets.len(), 5); // "bad" dropped
-        assert_eq!(s.cidrs_of(NetClass::Home).len(), 2); // explicit home + unclassified default
-        assert_eq!(s.cidrs_of(NetClass::It).len(), 1);
-        assert_eq!(s.cidrs_of(NetClass::Ot).len(), 2); // "ot" + "scada"
+        assert_eq!(s.cidrs_of(NetClass::Home, NetClass::Home.default_mode()).len(), 2); // explicit home + unclassified default
+        assert_eq!(s.cidrs_of(NetClass::It, NetClass::It.default_mode()).len(), 1);
+        assert_eq!(s.cidrs_of(NetClass::Ot, NetClass::Ot.default_mode()).len(), 2); // "ot" + "scada"
     }
 
     #[test]
-    fn ot_is_passive_others_are_not() {
-        assert!(NetClass::Ot.is_passive());
-        assert!(NetClass::Ot.ports().is_empty());
-        assert!(!NetClass::It.is_passive());
-        assert!(!NetClass::Home.is_passive());
-        assert!(!NetClass::It.ports().is_empty());
-        // IT fingerprints on more ports than home.
+    fn ot_is_passive_until_an_admin_says_otherwise() {
+        let mode = |v: serde_json::Value| Scope::from_json(&serde_json::json!({"networks": [v]})).nets[0].mode;
+        let j = |c: &str, m: &str| serde_json::json!({"cidr": "10.9.0.0/24", "class": c, "mode": m});
+        assert_eq!(mode(serde_json::json!({"cidr": "10.9.0.0/24", "class": "ot"})), Mode::Passive);
+        assert_eq!(mode(serde_json::json!({"cidr": "10.9.0.0/24", "class": "it"})), Mode::Map);
+        assert_eq!((mode(j("ot", "map")), mode(j("ot", "fingerprint")), mode(j("it", "passive"))), (Mode::Map, Mode::Fingerprint, Mode::Passive));
+        // Not understood: nothing is sent.
+        assert_eq!((mode(j("it", "aggressive")), mode(serde_json::json!({"cidr": "10.9.0.0/24", "class": "it", "mode": 3}))), (Mode::Passive, Mode::Passive));
         assert!(NetClass::It.ports().len() > NetClass::Home.ports().len());
+    }
+
+    #[test]
+    fn windows_arp_lines() {
+        let m = parse_arp("  192.168.1.1           AA-bb-cc-dd-ee-0f     dynamic\r\n");
+        assert_eq!(m.get("192.168.1.1").map(String::as_str), Some("aa:bb:cc:dd:ee:0f"));
     }
 
     #[test]

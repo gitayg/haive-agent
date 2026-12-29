@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2026 Itay Glick
+
+//! What one device on the network says of itself: exact model and firmware, and which of its
+//! settings are weak. Used by the hub to match it against known vulnerabilities.
+//!
+//! Only reads: SNMP GET, ONVIF GetDeviceInformation, IPP Get-Printer-Attributes, device web
+//! pages, and for OT the identification request each protocol has (S7 SZL, Modbus "read device
+//! identification", EtherNet/IP ListIdentity). Runs only for an address on one of this device's
+//! own subnets, on a network an admin set to `fingerprint` mode.
+//!
+//! Logins: only the read-only ones the admin gave for that network, each tried once per device,
+//! and only as a digest, never as a readable password. No default passwords are tried; `public`,
+//! the community SNMP ships with, is asked because answering to it is the finding.
+
+mod ot;
+mod web;
+
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::netscan::{Mode, NetClass};
+use crate::snmp::Snmp;
+
+const CONNECT: Duration = Duration::from_millis(500);
+const READ: Duration = Duration::from_millis(1500);
+const PORTS: &[u16] = &[21, 22, 23, 80, 443, 502, 102, 554, 631, 5000, 8000, 8080, 8443, 44818];
+const OT_PORTS: &[u16] = &[23, 80, 102, 443, 502, 44818];
+
+#[derive(Default, Debug, Clone)]
+pub struct Found {
+    pub maker: String,
+    pub model: String,
+    pub firmware: String,
+    /// The system's own description, which names the OS where the model does not (Cisco).
+    pub os: String,
+    pub name: String,
+    pub sources: Vec<&'static str>,
+    pub weak: Vec<(&'static str, &'static str, String)>,
+}
+
+impl Found {
+    /// What is known first stays: probes run from the most exact to the least.
+    fn add(&mut self, source: &'static str, maker: &str, model: &str, firmware: &str) {
+        let mut new = false;
+        for (to, v) in [(&mut self.maker, maker), (&mut self.model, model), (&mut self.firmware, firmware)] {
+            let v = tidy(v);
+            if to.is_empty() && !v.is_empty() {
+                *to = v;
+                new = true;
+            }
+        }
+        if new && !self.sources.contains(&source) {
+            self.sources.push(source);
+        }
+    }
+    fn weak(&mut self, id: &'static str, severity: &'static str, text: String) {
+        if !self.weak.iter().any(|w| w.0 == id) {
+            self.weak.push((id, severity, text));
+        }
+    }
+    fn complete(&self) -> bool {
+        !self.model.is_empty() && !self.firmware.is_empty()
+    }
+}
+
+/// One line, no control characters, not longer than a model or a version is.
+fn tidy(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect()
+}
+
+#[derive(Default, Clone)]
+pub struct Logins {
+    pub communities: Vec<String>,
+    pub web: Vec<(String, String)>,
+}
+
+pub fn run(v: &Value) -> Result<Value, String> {
+    let ip: Ipv4Addr = v["ip"].as_str().and_then(|s| s.parse().ok()).ok_or("fingerprint needs an IPv4 \"ip\"")?;
+    let class = NetClass::parse(v["class"].as_str().unwrap_or("ot"));
+    if Mode::of(v, class) != Mode::Fingerprint {
+        return Err("this network's mode does not allow fingerprinting".into());
+    }
+    if !crate::netscan::is_local_ipv4(ip) {
+        return Err("that address is not on one of this device's own subnets".into());
+    }
+    let mut l = Logins::default();
+    for x in v["logins"].as_array().into_iter().flatten().take(6) {
+        let s = |k: &str| x[k].as_str().unwrap_or("").to_string();
+        match x["kind"].as_str() {
+            Some("snmp") if !s("community").is_empty() => l.communities.push(s("community")),
+            Some("web") if !s("user").is_empty() => l.web.push((s("user"), s("password"))),
+            _ => {}
+        }
+    }
+    let f = probe(ip, class, &l);
+    let weak: Vec<Value> = f.weak.iter().map(|(id, sev, text)| json!({"id": id, "severity": sev, "text": text})).collect();
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    Ok(json!({"ip": ip.to_string(), "maker": f.maker, "model": f.model, "firmware": f.firmware, "os": f.os, "name": f.name, "sources": f.sources, "weak": weak, "at": at}))
+}
+
+fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins) -> Found {
+    let ot = class == NetClass::Ot;
+    let mut f = Found::default();
+    // OT gear: one connection at a time. Elsewhere the ports are tried together.
+    let open: Vec<u16> = if ot {
+        OT_PORTS.iter().copied().filter(|p| tcp(ip, *p).is_some()).collect()
+    } else {
+        let h: Vec<_> = PORTS.iter().map(|&p| std::thread::spawn(move || tcp(ip, p).map(|_| p))).collect();
+        h.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+    };
+    let has = |p: u16| open.contains(&p);
+
+    if has(102) {
+        ot::s7(ip, 102, &mut f);
+    }
+    if has(502) {
+        ot::modbus(ip, 502, &mut f);
+    }
+    if has(44818) {
+        ot::enip(ip, 44818, &mut f);
+    }
+    snmp(ip, 161, l, &mut f);
+    web::probe(ip, &open, ot, l, &mut f);
+    if has(631) && !f.complete() {
+        web::ipp(ip, 631, &mut f);
+    }
+
+    if has(23) {
+        let banner = greeting(ip, 23);
+        // "MikroTik v6.49.10 (stable)"
+        if let Some(v) = after(&banner, "MikroTik v") {
+            f.add("telnet", "MikroTik", "", v);
+        }
+        f.weak("telnet", "high", "Telnet is on: logins cross the network readable. Turn it off and use SSH.".into());
+    }
+    if has(21) && !ot {
+        let banner = greeting(ip, 21);
+        if let Some(v) = after(&banner, "(MikroTik ").map(|v| v.trim_end_matches(')')) {
+            f.add("ftp", "MikroTik", "", v);
+        }
+        if ftp_anonymous(ip, 21) {
+            f.weak("ftp-anonymous", "high", "FTP lets anyone in without a password (anonymous).".into());
+        } else {
+            f.weak("ftp", "medium", "FTP is on: logins and files cross the network readable. Use SFTP or HTTPS.".into());
+        }
+    }
+    if has(22) {
+        let b = greeting(ip, 22);
+        if b.starts_with("SSH-1.") {
+            f.weak("ssh1", "high", "SSH version 1 is accepted; it can be broken. Allow version 2 only.".into());
+        }
+    }
+    for p in [443, 8443] {
+        if has(p) {
+            if let Some(v) = old_tls(ip, p) {
+                f.weak("old-tls", "medium", format!("HTTPS on port {p} accepts {v}, which is no longer considered safe. Require TLS 1.2 or newer."));
+            }
+        }
+    }
+    f
+}
+
+fn tcp(ip: Ipv4Addr, port: u16) -> Option<TcpStream> {
+    let s = TcpStream::connect_timeout(&SocketAddr::new(IpAddr::V4(ip), port), CONNECT).ok()?;
+    s.set_read_timeout(Some(READ)).ok()?;
+    s.set_write_timeout(Some(READ)).ok()?;
+    Some(s)
+}
+
+/// One request, one answer of at most 8 KB.
+fn ask(s: &mut TcpStream, req: &[u8]) -> Option<Vec<u8>> {
+    s.write_all(req).ok()?;
+    let mut b = vec![0; 8192];
+    let n = s.read(&mut b).ok().filter(|n| *n > 0)?;
+    b.truncate(n);
+    Some(b)
+}
+
+/// What a text service says first; Telnet's option bytes come before its text.
+fn greeting(ip: Ipv4Addr, port: u16) -> String {
+    let Some(mut s) = tcp(ip, port) else { return String::new() };
+    let mut out = vec![];
+    let mut b = [0; 1024];
+    for _ in 0..3 {
+        match s.read(&mut b) {
+            Ok(n) if n > 0 => out.extend(&b[..n]),
+            _ => break,
+        }
+        if port != 23 {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&out).trim_start_matches(|c: char| !c.is_ascii_graphic()).chars().take(400).collect()
+}
+
+fn after<'a>(text: &'a str, mark: &str) -> Option<&'a str> {
+    let i = text.find(mark)? + mark.len();
+    text[i..].split_whitespace().next().filter(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+fn ftp_anonymous(ip: Ipv4Addr, port: u16) -> bool {
+    let Some(mut s) = tcp(ip, port) else { return false };
+    let mut b = [0; 1024];
+    let _ = s.read(&mut b);
+    let code = |r: Option<Vec<u8>>| r.and_then(|r| String::from_utf8_lossy(&r).get(..3).map(String::from)).unwrap_or_default();
+    match code(ask(&mut s, b"USER anonymous\r\n")).as_str() {
+        "230" => true,
+        "331" => code(ask(&mut s, b"PASS guest@\r\n")) == "230",
+        _ => false,
+    }
+}
+
+/// Offer TLS 1.1 at most. A server that answers with a ServerHello accepts it, or 1.0.
+fn old_tls(ip: Ipv4Addr, port: u16) -> Option<&'static str> {
+    let mut s = tcp(ip, port)?;
+    let b = ask(&mut s, &hello11())?;
+    match b.get(..11)? {
+        [0x16, 3, _, _, _, 2, _, _, _, 3, 2] => Some("TLS 1.1"),
+        [0x16, 3, _, _, _, 2, _, _, _, 3, 1] => Some("TLS 1.0"),
+        [0x16, 3, _, _, _, 2, _, _, _, 3, 0] => Some("SSL 3"),
+        _ => None,
+    }
+}
+
+fn hello11() -> Vec<u8> {
+    let suites: &[u16] = &[0xc014, 0xc013, 0xc00a, 0xc009, 0x0039, 0x0033, 0x0035, 0x002f, 0x000a];
+    let mut h = vec![3, 2];
+    h.extend(it_ai_crypto::random_bytes::<32>().unwrap_or([7; 32]));
+    h.push(0);
+    h.extend((suites.len() as u16 * 2).to_be_bytes());
+    suites.iter().for_each(|s| h.extend(s.to_be_bytes()));
+    h.extend([1, 0]);
+    // supported_groups (P-256, P-384, X25519) and uncompressed points, which ECDHE servers want.
+    let ext = [0, 10, 0, 8, 0, 6, 0, 23, 0, 24, 0, 29, 0, 11, 0, 2, 1, 0];
+    h.extend((ext.len() as u16).to_be_bytes());
+    h.extend(ext);
+    let mut m = vec![1, 0];
+    m.extend((h.len() as u16).to_be_bytes());
+    m.extend(h);
+    let mut r = vec![0x16, 3, 1];
+    r.extend((m.len() as u16).to_be_bytes());
+    r.extend(m);
+    r
+}
+
+// ───────────────────────── SNMP ─────────────────────────
+
+fn entity(s: &mut Snmp, col: u32) -> Option<String> {
+    s.first(&[&ENTITY[..], &[col]].concat(), 12)
+}
+
+const ENTITY: [u32; 11] = [1, 3, 6, 1, 2, 1, 47, 1, 1, 1, 1];
+
+fn snmp(ip: Ipv4Addr, port: u16, l: &Logins, f: &mut Found) {
+    let public = Snmp::open(ip, port, "public");
+    if public.is_some() {
+        f.weak("snmp-public", "high", "SNMP answers to its default password, \"public\": anyone on the network can read its settings. Change it, or use SNMPv3.".into());
+    }
+    let Some((mut s, descr)) = public.or_else(|| l.communities.iter().find_map(|c| Snmp::open(ip, port, c))) else { return };
+    let descr = tidy(&descr);
+    f.os = descr.clone();
+    f.name = s.get(&[1, 3, 6, 1, 2, 1, 1, 5, 0]).map(|n| tidy(&n)).unwrap_or_default();
+    let oid = s.object_id().unwrap_or_default();
+    let maker = if oid.starts_with(&[1, 3, 6, 1, 4, 1]) { oid.get(6).copied().unwrap_or(0) } else { 0 };
+    let (m, v, name) = match maker {
+        9 => (entity(&mut s, 13), after(&descr, "Version ").map(|v| v.trim_end_matches(',').to_string()).or_else(|| entity(&mut s, 10)), "Cisco"),
+        12356 => (entity(&mut s, 13), s.get(&[1, 3, 6, 1, 4, 1, 12356, 101, 4, 1, 1, 0]).or_else(|| entity(&mut s, 10)), "Fortinet"),
+        14988 => (descr.strip_prefix("RouterOS ").map(String::from), s.get(&[1, 3, 6, 1, 4, 1, 14988, 1, 1, 4, 4, 0]), "MikroTik"),
+        368 => {
+            // "; AXIS P3225-LV; Network Camera; 9.80.3.1; Mar 11 2021; ..."
+            let p: Vec<&str> = descr.split(';').map(str::trim).filter(|x| !x.is_empty()).collect();
+            (p.first().map(|x| x.to_string()), p.get(2).map(|x| x.to_string()), "Axis")
+        }
+        11 => {
+            let hp = [1, 3, 6, 1, 4, 1, 11, 2, 3, 9, 4, 2, 1, 1, 3];
+            let m = s.get(&[1, 3, 6, 1, 2, 1, 25, 3, 2, 1, 3, 1]);
+            (m, s.get(&[&hp[..], &[6, 0]].concat()).or_else(|| s.get(&[&hp[..], &[5, 0]].concat())), "HP")
+        }
+        4329 | 4196 => {
+            // "Siemens, SIMATIC S7, CPU-1200, 6ES7 211-1AE40-0XB0, HW: 3, FW: Version V04.02.01, S C-…"
+            let p: Vec<&str> = descr.split(',').map(str::trim).collect();
+            let order = p.iter().find(|x| x.starts_with("6ES7") || x.starts_with("6GK") || x.starts_with("6AV") || x.starts_with("6AG"));
+            let fw = p.iter().find_map(|x| x.strip_prefix("FW:")).map(|x| x.replace("Version", "").trim().to_string());
+            (order.map(|x| x.to_string()).or_else(|| entity(&mut s, 13)), fw.or_else(|| entity(&mut s, 10)), "Siemens")
+        }
+        318 | 3833 => {
+            // "APC Web/SNMP Management Card (MB:v4.1.0 PF:v6.8.2 … MN:AP9630 …)" / "Product: BMX P34 2020 - Ethernet CPU. FwId: 02.90"
+            let word = |k: &str| descr.split_once(k).and_then(|(_, r)| r.split_whitespace().next()).map(|x| x.trim_end_matches([')', ',']).to_string());
+            let product = descr.split_once("Product:").map(|(_, r)| r.split(" - ").next().unwrap_or(r).trim().to_string());
+            (product.or_else(|| word("MN:")), word("FwId:").or_else(|| word("PF:")), "Schneider Electric")
+        }
+        95 => (entity(&mut s, 13), entity(&mut s, 9), "Rockwell Automation"),
+        _ if s.get(&[1, 3, 6, 1, 4, 1, 6574, 1, 5, 1, 0]).is_some() => {
+            // Synology answers with net-snmp's number, not its own.
+            let g = |s: &mut Snmp, n| s.get(&[1, 3, 6, 1, 4, 1, 6574, 1, 5, n, 0]);
+            (g(&mut s, 1), g(&mut s, 3).map(|v| v.trim_start_matches("DSM").trim().to_string()), "Synology")
+        }
+        _ => {
+            let mk = entity(&mut s, 12).unwrap_or_default();
+            let (m, v) = (entity(&mut s, 13), entity(&mut s, 10).or_else(|| entity(&mut s, 9)));
+            f.add("snmp", &mk, m.as_deref().unwrap_or(""), v.as_deref().unwrap_or(""));
+            return;
+        }
+    };
+    f.add("snmp", name, m.as_deref().unwrap_or(""), v.as_deref().unwrap_or(""));
+}
+
+#[cfg(test)]
+mod tests;

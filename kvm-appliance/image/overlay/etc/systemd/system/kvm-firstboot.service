@@ -1,14 +1,11 @@
 [Unit]
-Description=HaiveKVM first-boot setup (token + hub registration)
-After=network-online.target
-Wants=network-online.target
-ConditionPathExists=!/var/lib/kvm/.provisioned
+Description=HaiveKVM first-boot setup (console access token)
+Before=kvm-gateway.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/opt/kvm/system/firstboot.sh
-ExecStartPost=/usr/bin/touch /var/lib/kvm/.provisioned
 
 [Install]
 WantedBy=multi-user.target

@@ -35,14 +35,14 @@ menu, login screen, or on machines with no agent.
 - **Live file share** — the USB-ethernet (NCM) gadget gives the target a
   host-only network link + DHCP; drop files bidirectionally without the
   mass-storage single-writer limit.
-- **HaiveControl** — the board runs the normal agent as the *management plane*
-  (health/OTA/enrolment) and registers as a `kvm` connector; KVM sessions ride
-  the hub's existing auth, tiers and audit.
+- **Hub**: the image carries the released agent, checked against its release signature. Once enrolled, the board is
+  a device in the inventory with a KVM badge and an **Open KVM console** button. The console itself is served by the
+  board, so you need to be on its network or VPN, and it asks for its own token.
 
 ## Layout
 
 ```
-system/      usb-gadget.sh, usb-net.sh, wait-capture.sh, *.service
+system/      usb-gadget.sh, usb-net.sh, wait-capture.sh, kvm-enroll.sh, *.service
 gateway/     Python aiohttp gateway (kvmgw/: hid, media, video, server)
 web/         browser UI (index.html, app.js, style.css)
 image/       build.sh + customize-rootfs.sh + packages.txt + overlay/  (produces the .img)
@@ -75,8 +75,22 @@ xzcat haive-kvm-orangepi5plus.img.xz | sudo dd of=/dev/sdX bs=4M status=progress
   keyboard, mouse, virtual drive and the file-share NIC.
 - **Power**: power the Pi from its *other* USB-C/barrel input (the OTG port is
   now a device, not a power source).
-- Open `http://<pi-ip>:8080`. If an access token was generated, it's in
-  `/etc/kvm/gateway.env`; pass it as `?token=` once.
+- Open `http://<pi-ip>:8080`. The first start makes an access token, in `/etc/kvm/gateway.env`; pass it as `?token=`
+  once. Without a token the console refuses everybody (`KVM_AUTH_OPEN=1` opens it, for a bench only).
+
+## Enroll with the hub
+
+In the dashboard, **Register a device** makes an enrollment token (`htok_…`). On the board:
+
+```bash
+sudo kvm-enroll https://hub.example.com front-desk-kvm     # asks for the token
+```
+
+Or before the first start, set `KVM_HUB_URL`, `KVM_ENROLL_TOKEN` and optionally `KVM_CONNECTOR_NAME` in
+`/etc/kvm/gateway.env` on the card; the token is removed from the file once it is used.
+
+Network discovery through the board is for the hub's admins. That is a rule of the hub: whoever can run commands on the
+board can still reach the networks it is in, so give the board an owner accordingly.
 
 ## Configure
 

@@ -23,13 +23,10 @@ VIDEO_QUALITY   = int(os.environ.get("KVM_VIDEO_QUALITY", "70"))
 # "mjpeg" (ustreamer, robust) or "h264" (rkmpp -> WebRTC, low-latency; see video.py).
 VIDEO_MODE      = os.environ.get("KVM_VIDEO_MODE", "mjpeg")
 
-# Auth: a shared token checked on every control call. Empty = disabled (LAN only;
-# set one, or front it with the HaiveControl relay which already authenticates).
+# Auth: a shared token checked on every control call (kvm-firstboot.service makes one). With none
+# the console refuses everybody, unless KVM_AUTH_OPEN=1 says it is meant to be open.
 AUTH_TOKEN      = os.environ.get("KVM_AUTH_TOKEN", "")
-
-# HaiveControl integration — the appliance's own agent is the management plane.
-HUB_URL         = os.environ.get("KVM_HUB_URL", "")
-CONNECTOR_NAME  = os.environ.get("KVM_CONNECTOR_NAME", "")
+AUTH_OPEN       = _b("KVM_AUTH_OPEN", False)
 
 
 def read_capture_env():

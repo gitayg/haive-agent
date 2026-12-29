@@ -573,6 +573,7 @@ fn privileged_path(path: &str) -> bool {
             | "/isolate"
             | "/discover"
             | "/identify"
+            | "/fingerprint"
             | "/chat/push"
             | "/chat/log"
             | "/sas"
@@ -806,6 +807,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Post, "/isolate") => isolate_ep(&url),
         (Method::Post, "/discover") => discover_ep(&mut req),
         (Method::Post, "/identify") => identify_ep(&mut req),
+        (Method::Post, "/fingerprint") => fingerprint_ep(&mut req),
         (Method::Post, "/sas") => sas_ep(),
         (Method::Get, "/camera") => camera_ep(&url, cfg),
         (Method::Post, "/input") => {
@@ -1523,8 +1525,21 @@ fn identify_ep(req: &mut Request) -> Resp {
         .and_then(|x| x.as_array())
         .map(|a| a.iter().filter_map(|p| p.as_u64().map(|n| n as u16)).collect())
         .unwrap_or_default();
-    let id = crate::identify::identify(ip, class, &ports);
+    let id = crate::identify::identify(ip, class, crate::netscan::Mode::of(&v, class), &ports);
     json_resp(&serde_json::json!({"ok": true, "identity": id}), 200)
+}
+
+/// What ONE host says of itself: model, firmware, weak settings (fingerprint.rs). The hub posts
+/// the address, the network's class and mode, and the read-only logins the admin gave that
+/// network, which are used for this request and kept nowhere.
+fn fingerprint_ep(req: &mut Request) -> Resp {
+    let mut b = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 16 * 1024), &mut b);
+    let v: serde_json::Value = serde_json::from_str(&b).unwrap_or_default();
+    match crate::fingerprint::run(&v) {
+        Ok(f) => json_resp(&serde_json::json!({"ok": true, "fingerprint": f}), 200),
+        Err(e) => json_resp(&serde_json::json!({"ok": false, "error": e}), 400),
+    }
 }
 
 /// #47 — the attached monitors so an operator can choose which screen to view.

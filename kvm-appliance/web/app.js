@@ -14,6 +14,13 @@ function token() {
 const T = token();
 const qs = T ? ("?token=" + encodeURIComponent(T)) : "";
 if (T) document.cookie = "kvm_token=" + encodeURIComponent(T) + ";path=/;SameSite=Strict";
+// Don't leave it in the address bar and the history.
+if (location.search) history.replaceState(null, "", location.pathname);
+fetch("/api/video" + qs).then((r) => {
+  if (r.status !== 401) return;
+  const t = prompt((T ? "That access token is not right. " : "") + "Access token (KVM_AUTH_TOKEN in /etc/kvm/gateway.env on the box):");
+  if (t) { localStorage.setItem("kvm_token", t.trim()); location.reload(); }
+});
 
 // --- video ---
 function startVideo() { video.src = "/stream" + qs + (qs ? "&" : "?") + "t=" + Date.now(); }

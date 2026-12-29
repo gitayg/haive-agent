@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use mdns_sd::{ServiceDaemon, ServiceEvent};
 use serde::Serialize;
 
-use crate::netscan::NetClass;
+use crate::netscan::{Mode, NetClass};
 
 /// Overall per-probe caps (on-demand, one host — latency over breadth).
 const SSDP_WAIT: Duration = Duration::from_millis(1400);
@@ -102,17 +102,16 @@ struct Found {
 
 /// Identify the device at `ip`. `class` and `ports` come from the hub (the neighbour's
 /// network class and the open ports an earlier sweep found). Fail-safe: a non-local target
-/// or an OT class returns an un-probed `Identity` with the reason in `signals`.
-pub fn identify(ip: Ipv4Addr, class: NetClass, ports: &[u16]) -> Identity {
+/// or a network whose mode does not allow it returns an un-probed `Identity` with the reason in `signals`.
+pub fn identify(ip: Ipv4Addr, class: NetClass, mode: Mode, ports: &[u16]) -> Identity {
     let mut id = Identity { ip: ip.to_string(), confidence: "none", at: now(), ..Default::default() };
 
     if !crate::netscan::is_local_ipv4(ip) {
         id.signals.push("refused: that address is not on one of this device's own subnets".into());
         return id;
     }
-    if class.is_passive() {
-        // OT/ICS: never actively probed. Report only, with the reason.
-        id.signals.push("OT network — not actively probed (passive-only by policy)".into());
+    if mode == Mode::Passive || (class == NetClass::Ot && mode != Mode::Fingerprint) {
+        id.signals.push(format!("{} network — not actively probed ({} mode)", class.as_str().to_uppercase(), mode.as_str()));
         return id;
     }
 
@@ -174,7 +173,7 @@ fn http_header(bytes: &[u8], name: &str) -> Option<String> {
 }
 
 /// Extract `<tag>value</tag>` (first occurrence), trimmed and length-capped.
-fn xml_tag(xml: &str, tag: &str) -> Option<String> {
+pub(crate) fn xml_tag(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = xml.find(&open)? + open.len();
@@ -277,7 +276,7 @@ fn read_capped(resp: ureq::Response) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn html_title(body: &str) -> Option<String> {
+pub(crate) fn html_title(body: &str) -> Option<String> {
     let lower = body.to_ascii_lowercase();
     let start = lower.find("<title")?;
     let gt = lower[start..].find('>')? + start + 1;

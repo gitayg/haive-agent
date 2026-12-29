@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2026 Itay Glick
+
+//! The identification request of three OT protocols. Each is the one its standard or vendor
+//! defines for reading what a module is; none reads or writes process data.
+
+use std::io::Read;
+use std::net::Ipv4Addr;
+
+use super::{ask, tcp, Found};
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string()
+}
+
+/// S7 "module identification" (SZL 0x0011): order number and firmware.
+pub fn s7(ip: Ipv4Addr, port: u16, f: &mut Found) {
+    // S7-300 CPUs sit in slot 2, S7-1200/1500 in slot 1 (or 0).
+    for slot in [2u8, 1, 0] {
+        let Some(mut s) = tcp(ip, port) else { return };
+        let cotp = [3, 0, 0, 22, 17, 0xe0, 0, 0, 0, 1, 0, 0xc1, 2, 1, 0, 0xc2, 2, 1, slot, 0xc0, 1, 0x0a];
+        if ask(&mut s, &cotp).is_none_or(|r| r.get(5) != Some(&0xd0)) {
+            continue;
+        }
+        let setup = [3, 0, 0, 25, 2, 0xf0, 0x80, 0x32, 1, 0, 0, 0, 1, 0, 8, 0, 0, 0xf0, 0, 0, 1, 0, 1, 1, 0xe0];
+        if ask(&mut s, &setup).is_none_or(|r| r.get(7) != Some(&0x32)) {
+            continue;
+        }
+        let szl = [3, 0, 0, 33, 2, 0xf0, 0x80, 0x32, 7, 0, 0, 0, 2, 0, 8, 0, 8, 0, 1, 0x12, 4, 0x11, 0x44, 1, 0, 0xff, 9, 0, 4, 0, 0x11, 0, 0];
+        let Some(r) = ask(&mut s, &szl) else { continue };
+        let (order, fw) = s7_records(&r);
+        if !order.is_empty() {
+            f.add("s7", "Siemens", &order, &fw);
+            return;
+        }
+    }
+}
+
+/// Header, then records of 28 bytes: index, order number (20), type, version (4). Index 1 is the
+/// module, 7 its firmware, whose version is 'V' and three numbers.
+fn s7_records(r: &[u8]) -> (String, String) {
+    let (mut order, mut fw) = (String::new(), String::new());
+    // TPKT 4, COTP 3, S7 header 10, parameters 12, return code and size 4, SZL id/index/length/count 8.
+    for c in r.get(41..).unwrap_or_default().chunks_exact(28) {
+        match u16::from_be_bytes([c[0], c[1]]) {
+            1 => order = text(&c[2..22]),
+            7 if c[24] == b'V' => fw = format!("V{}.{}.{}", c[25], c[26], c[27]),
+            _ => {}
+        }
+    }
+    (order, fw)
+}
+
+/// Modbus function 43/14, basic identification: vendor, product code, revision.
+pub fn modbus(ip: Ipv4Addr, port: u16, f: &mut Found) {
+    let Some(mut s) = tcp(ip, port) else { return };
+    let Some(r) = ask(&mut s, &[0, 1, 0, 0, 0, 5, 0xff, 0x2b, 0x0e, 1, 0]) else { return };
+    let o = modbus_objects(&r);
+    let get = |i: u8| o.iter().find(|x| x.0 == i).map_or("", |x| x.1.as_str());
+    f.add("modbus", get(0), get(1), get(2));
+}
+
+fn modbus_objects(r: &[u8]) -> Vec<(u8, String)> {
+    let mut out = vec![];
+    if r.get(7..9) != Some(&[0x2b, 0x0e]) {
+        return out;
+    }
+    let mut at = 14;
+    for _ in 0..r.get(13).copied().unwrap_or(0) {
+        let Some(&[id, len]) = r.get(at..at + 2) else { break };
+        let Some(v) = r.get(at + 2..at + 2 + len as usize) else { break };
+        out.push((id, text(v)));
+        at += 2 + len as usize;
+    }
+    out
+}
+
+/// EtherNet/IP ListIdentity: vendor number, revision, product name.
+pub fn enip(ip: Ipv4Addr, port: u16, f: &mut Found) {
+    let Some(mut s) = tcp(ip, port) else { return };
+    let mut req = [0u8; 24];
+    req[0] = 0x63;
+    let Some(mut r) = ask(&mut s, &req) else { return };
+    // Some answer the header and the identity in two parts.
+    if r.len() < 63 {
+        let mut b = [0; 1024];
+        if let Ok(n) = s.read(&mut b) {
+            r.extend(&b[..n]);
+        }
+    }
+    if let Some((vendor, name, rev)) = enip_identity(&r) {
+        f.add("ethernet-ip", if vendor == 1 { "Rockwell Automation" } else { "" }, &name, &rev);
+    }
+}
+
+fn enip_identity(r: &[u8]) -> Option<(u16, String, String)> {
+    let n = |i: usize| Some(u16::from_le_bytes([*r.get(i)?, *r.get(i + 1)?]));
+    if r.first() != Some(&0x63) || n(26)? != 0x0c {
+        return None;
+    }
+    // Header 24, count 2, type 2, length 2, protocol 2, address 16.
+    let vendor = n(48)?;
+    let (major, minor) = (*r.get(54)?, *r.get(55)?);
+    let len = *r.get(62)? as usize;
+    // "1756-L83E/B" or "1769-L33ER/A LOGIX5333ER"
+    let name = text(r.get(63..63 + len)?);
+    Some((vendor, name, format!("{major}.{minor:03}")))
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn s7_answer() -> Vec<u8> {
+        let mut r = vec![0; 41];
+        for (i, order, v) in [(1u16, "6ES7 511-1AK02-0AB0 ", [0, 3, 0, 0]), (6, "6ES7 511-1AK02-0AB0 ", [0, 3, 0, 0]), (7, "Boot Loader          ", [b'V', 2, 8, 1])] {
+            r.extend(i.to_be_bytes());
+            r.extend(&order.as_bytes()[..20]);
+            r.extend([0, 0]);
+            r.extend(v);
+        }
+        r[3] = r.len() as u8;
+        r
+    }
+    pub fn modbus_answer() -> Vec<u8> {
+        let mut r = vec![0, 1, 0, 0, 0, 0, 0xff, 0x2b, 0x0e, 1, 1, 0, 0, 3];
+        for (i, v) in [(0u8, "Schneider Electric"), (1, "BMX P34 2020"), (2, "v2.9")] {
+            r.extend([i, v.len() as u8]);
+            r.extend(v.as_bytes());
+        }
+        r
+    }
+    pub fn enip_answer() -> Vec<u8> {
+        let name = b"1756-L83E/B";
+        let mut r = vec![0; 63];
+        (r[0], r[24], r[26]) = (0x63, 1, 0x0c);
+        (r[48], r[54], r[55], r[62]) = (1, 33, 11, name.len() as u8);
+        r.extend(name);
+        r
+    }
+
+    #[test]
+    fn reads_the_three() {
+        assert_eq!(s7_records(&s7_answer()), ("6ES7 511-1AK02-0AB0".into(), "V2.8.1".into()));
+        assert_eq!(modbus_objects(&modbus_answer())[1..], [(1, "BMX P34 2020".to_string()), (2, "v2.9".to_string())]);
+        assert_eq!(enip_identity(&enip_answer()), Some((1, "1756-L83E/B".into(), "33.011".into())));
+    }
+
+    #[test]
+    fn cut_answers_do_not_panic() {
+        for full in [s7_answer(), modbus_answer(), enip_answer()] {
+            for n in 0..full.len() {
+                s7_records(&full[..n]);
+                modbus_objects(&full[..n]);
+                enip_identity(&full[..n]);
+            }
+        }
+    }
+}
