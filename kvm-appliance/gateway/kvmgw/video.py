@@ -27,7 +27,7 @@ class Video:
             "--resolution", f"{w}x{h}",
             "--desired-fps", str(config.VIDEO_FPS),
             "--quality", str(config.VIDEO_QUALITY),
-            "--format", "MJPEG" if config.VIDEO_MODE == "mjpeg" else "UYVY",
+            "--format", config.CAPTURE_FORMAT,
             "--dv-timings",
             "--drop-same-frames", "30",
             "--host", "127.0.0.1",

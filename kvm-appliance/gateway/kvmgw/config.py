@@ -16,6 +16,7 @@ HTTP_PORT       = int(os.environ.get("KVM_HTTP_PORT", "8080"))
 USTREAMER_BIN   = os.environ.get("KVM_USTREAMER", "/usr/bin/ustreamer")
 USTREAMER_PORT  = int(os.environ.get("KVM_USTREAMER_PORT", "8081"))
 CAPTURE_DEV     = os.environ.get("KVM_CAPTURE_DEV", "")   # filled by wait-capture.sh -> /run/kvm/capture.env
+CAPTURE_FORMAT  = os.environ.get("KVM_CAPTURE_FORMAT", "MJPEG")
 CAPTURE_ENV     = os.environ.get("KVM_CAPTURE_ENV", "/run/kvm/capture.env")
 VIDEO_RES       = os.environ.get("KVM_VIDEO_RES", "1920x1080")
 VIDEO_FPS       = int(os.environ.get("KVM_VIDEO_FPS", "30"))
@@ -30,8 +31,8 @@ AUTH_OPEN       = _b("KVM_AUTH_OPEN", False)
 
 
 def read_capture_env():
-    """Load KVM_CAPTURE_DEV written at boot by wait-capture.sh, if present."""
-    global CAPTURE_DEV
+    """Load what wait-capture.sh found at the start: the device, and the format to ask it for."""
+    global CAPTURE_DEV, CAPTURE_FORMAT
     if CAPTURE_DEV:
         return CAPTURE_DEV
     try:
@@ -39,6 +40,8 @@ def read_capture_env():
             for line in f:
                 if line.startswith("KVM_CAPTURE_DEV="):
                     CAPTURE_DEV = line.split("=", 1)[1].strip()
+                elif line.startswith("KVM_CAPTURE_FORMAT="):
+                    CAPTURE_FORMAT = line.split("=", 1)[1].strip()
     except OSError:
         pass
     return CAPTURE_DEV

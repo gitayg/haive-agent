@@ -1,16 +1,17 @@
-# HaiveKVM — Orange Pi 5 Plus KVM-over-IP appliance
+# MoorAI KVM: a KVM-over-IP appliance on an RK3588 board
 
-A dedicated, flashable image that turns an **Orange Pi 5 Plus (RK3588)** into a
-network KVM: capture a target computer's HDMI, act as its USB keyboard/mouse,
-map virtual media / transfer files, all from a browser — and register with
-HaiveControl as an **out-of-band "KVM connector"** that works at BIOS, boot
-menu, login screen, or on machines with no agent.
+An image that turns a small board into a network KVM: it takes a computer's HDMI picture, is that computer's USB keyboard,
+mouse and virtual drive, and shows it all in a browser. It works in the BIOS, at the sign-in screen and on machines with no
+agent. The board enrolls with the hub like any device.
 
-> **Status: v0 scaffold.** All code is real and the image builder runs, but it
-> has **not been brought up on hardware yet**. The two things to validate first
-> on a real board are (1) the HDMI-RX capture node and (2) putting the USB-C
-> port in peripheral/OTG mode (see *Bring-up TODO*). Treat this as the starting
-> point we iterate on with the device in hand.
+| Board | Picture comes from |
+|---|---|
+| Orange Pi 5 **Plus** | its HDMI IN port |
+| Radxa ROCK 5T | its HDMI IN port |
+| Orange Pi 5 | a USB HDMI capture stick: this board has no HDMI input |
+
+> **Not yet tried on hardware.** Every image is checked when it is built (`image/check-image.sh`: HDMI input on, USB-C as a
+> device, services enabled, no shared passwords or keys), but the first start on each board is still to be confirmed.
 
 ## How it works
 
@@ -45,52 +46,41 @@ menu, login screen, or on machines with no agent.
 system/      usb-gadget.sh, usb-net.sh, wait-capture.sh, kvm-enroll.sh, *.service
 gateway/     Python aiohttp gateway (kvmgw/: hid, media, video, server)
 web/         browser UI (index.html, app.js, style.css)
-image/       build.sh + customize-rootfs.sh + packages.txt + overlay/  (produces the .img)
+image/       boards/, build.sh, customize-rootfs.sh, check-image.sh, packages.txt, overlay/
 ```
 
-## Build the image
+## Set up a board
 
-CI (recommended): run the **kvm-image** GitHub Actions workflow
-(`workflow_dispatch`) → download the `haive-kvm-orangepi5plus` artifact
-(`.img.xz` + `SHA256SUMS`). Or locally on an x86_64 Linux host with root:
+The hub has the image and the guide: **Add device**, then **Set up a KVM board**. In short:
 
-```bash
-cd kvm-appliance/image
-sudo bash build.sh          # override BASE_URL=... to pin a base release
-# -> build/haive-kvm-orangepi5plus.img.xz
-```
+1. Download the image for the board from the hub and write it to a microSD card (16 GB or more) with balenaEtcher or
+   Raspberry Pi Imager. Both take the `.img.xz` as it is.
+2. Take the card out and put it back in. A small drive named `CIDATA` (Orange Pi) or `config` (ROCK 5T) shows up. Copy the
+   settings file from the hub, `moorai-kvm.txt`, onto it.
+3. Wire it. HDMI: from the computer's output to the board's **HDMI IN** (Orange Pi 5: to the capture stick). USB: from the
+   board's USB-C data port to the computer, for keyboard, mouse and virtual drive. Network: a cable. Power: the board's own
+   supply (ROCK 5T: 12 V on the barrel socket; it is not powered over USB-C).
+4. Start it. Within a few minutes it is in the inventory with a KVM badge and **Open KVM console**.
 
-The builder customizes the Ubuntu-Rockchip `orangepi-5-plus` base image (chosen
-because it already carries a working HDMI-RX + `rkmpp` kernel), grows the
-rootfs, installs the appliance, and recompresses.
-
-## Flash & wire
-
-```bash
-xzcat haive-kvm-orangepi5plus.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
-```
-
-- **HDMI**: target's HDMI output → Orange Pi **HDMI-IN** port.
-- **USB-C**: Orange Pi USB-C (OTG/DRD) → a USB port on the target. This carries
-  keyboard, mouse, virtual drive and the file-share NIC.
-- **Power**: power the Pi from its *other* USB-C/barrel input (the OTG port is
-  now a device, not a power source).
-- Open `http://<pi-ip>:8080`. The first start makes an access token, in `/etc/kvm/gateway.env`; pass it as `?token=`
-  once. Without a token the console refuses everybody (`KVM_AUTH_OPEN=1` opens it, for a bench only).
-
-## Enroll with the hub
-
-In the dashboard, **Register a device** makes an enrollment token (`htok_…`). On the board:
-
-```bash
-sudo kvm-enroll https://hub.example.com front-desk-kvm     # asks for the token
-```
-
-Or before the first start, set `KVM_HUB_URL`, `KVM_ENROLL_TOKEN` and optionally `KVM_CONNECTOR_NAME` in
-`/etc/kvm/gateway.env` on the card; the token is removed from the file once it is used.
+The settings file is read once and deleted, as it holds an enrollment token. Its access code opens the console and is the
+password of the board's only account, `moorai` (SSH). Without a settings file the board makes a code itself and writes it to
+that drive as `kvm-access.txt`; enroll it later with the file, or on the board with `sudo kvm-enroll https://hub.example.com name`.
 
 Network discovery through the board is for the hub's admins. That is a rule of the hub: whoever can run commands on the
 board can still reach the networks it is in, so give the board an owner accordingly.
+
+## Build the images
+
+The **kvm-image** workflow (`workflow_dispatch`) builds all three; with `publish` it makes the release `kvm-v<VERSION>`.
+Afterwards put the version, sizes and SHA-256 in haivecontrol's `crates/hub/src/kvmimage.rs`: the hub serves exactly those.
+Locally, on Linux with root (arm64, or x86_64 with qemu-user-static):
+
+```bash
+cd kvm-appliance/image && sudo BOARD=rock5t bash build.sh
+```
+
+`image/boards/<board>.sh` names the base image and the boot overlays. The ROCK 5T base is Radxa's desktop image, the only one
+it publishes for the board; the desktop is removed.
 
 ## Configure
 
@@ -98,15 +88,10 @@ board can still reach the networks it is in, so give the board an owner accordin
 `/etc/kvm/gadget.env` (USB IDs, NCM share, UDC pin). Restart with
 `systemctl restart kvm-gadget kvm-gateway`.
 
-## Bring-up TODO (on real hardware)
+## To confirm on real hardware
 
-1. **USB-C peripheral/OTG** — set the RK3588 USB3 DRD port `dr_mode` so a UDC
-   appears under `/sys/class/udc` (device-tree/overlay under
-   `/boot/firmware/`). Without this the gadget can't bind.
-2. **HDMI-RX node** — confirm the capture device name (`wait-capture.sh` probes
-   for `hdmirx`/`cif`); set `KVM_CAPTURE_DEV` if auto-detect misses it. HDCP
-   sources won't capture.
-3. **H.264/WebRTC** — switch `KVM_VIDEO_MODE=h264` and finish the `webrtcbin`
-   signaling for sub-100ms latency using the hardware encoder.
-4. **ATX power control** (optional) — opto/relay on GPIO for power/reset + LED
-   sense.
+1. The first start: settings taken over, enrolled, console reachable.
+2. HDMI capture. The driver is on; the gateway asks it for BGR24, which computers send. A source that sends YCbCr (players,
+   some TVs' boxes) needs another format, and HDCP-protected sources cannot be captured.
+3. USB: that the target sees a keyboard and mouse. `ls /sys/class/udc` on the board must not be empty.
+4. Later: H.264 over WebRTC with the hardware encoder, and ATX power control over GPIO.

@@ -1,6 +1,7 @@
 [Unit]
-Description=HaiveKVM first-boot setup (console access token)
-Before=kvm-gateway.service
+Description=MoorAI KVM settings from the card, and the access code
+After=local-fs.target cloud-init.service rsetup.service
+Before=kvm-gateway.service kvm-enroll.service
 
 [Service]
 Type=oneshot

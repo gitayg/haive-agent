@@ -1,60 +1,102 @@
 #!/bin/bash
-# Runs INSIDE the aarch64 rootfs (via qemu chroot). Installs the appliance
-# dependencies, builds ustreamer, creates the gateway venv, and enables services.
+# Runs INSIDE the aarch64 rootfs (chroot). Installs the appliance dependencies, builds ustreamer,
+# creates the gateway venv, sets the board's boot options and enables the services.
 set -euxo pipefail
 export DEBIAN_FRONTEND=noninteractive
+. /etc/kvm/board.env
+
+APT_OPTS="-o Acquire::Retries=5 -o Acquire::http::Timeout=30"
+if [ "$FAMILY" = radxa ]; then
+  # Radxa has this board's image with a KDE desktop only. Keep the system, drop the desktop.
+  apt-mark manual $(dpkg-query -W -f '${db:Status-Status} ${Package}\n' | sed -n 's/^installed //p' | grep -E '^(linux-|u-boot|rsetup|radxa-|firmware-|network-manager$|wpasupplicant$|openssh-|sudo$|systemd|dbus|udev|initramfs|device-tree|librockchip|rockchip|libpam|ca-certificates$|curl$|xz-utils$|kmod$|iproute2$|e2fsprogs$|dosfstools$|cloud-|parted$|gdisk$|avahi-daemon$)') > /dev/null
+  apt-get purge -y 'firefox-esr*' 'chromium*' 'plasma-*' 'kde-*' 'kwin-*' 'sddm*' 'maliit-*' 'mariadb-*' 'xserver-xorg*' 'breeze*' 'libreoffice*' 'vlc*' samba samba-common
+  apt-get autoremove -y --purge
+  systemctl set-default multi-user.target
+fi
 
 PKGS="$(grep -vE '^\s*#|^\s*$' /opt/kvm/image/packages.txt | tr '\n' ' ')"
-APT_OPTS="-o Acquire::Retries=5 -o Acquire::http::Timeout=30"
 apt-get $APT_OPTS update
 apt-get $APT_OPTS install -y --no-install-recommends $PKGS
-apt-get clean
 
-# --- ustreamer (HDMI-RX / UVC -> MJPEG) built from source, pinned ---
+# --- ustreamer (HDMI input / USB capture -> MJPEG) built from source, pinned ---
 if ! command -v ustreamer >/dev/null; then
   git clone --depth 1 -b v6.11 https://github.com/pikvm/ustreamer /tmp/ustreamer
   make -C /tmp/ustreamer WITH_GPIO=0 WITH_SYSTEMD=0 WITH_JANUS=0 -j"$(nproc)"
   install -m0755 /tmp/ustreamer/ustreamer /usr/bin/ustreamer
   rm -rf /tmp/ustreamer
 fi
+ustreamer --version
 
 # --- gateway python venv ---
 python3 -m venv /opt/kvm/gateway/venv
-/opt/kvm/gateway/venv/bin/pip install --no-cache-dir -U pip
 /opt/kvm/gateway/venv/bin/pip install --no-cache-dir -r /opt/kvm/gateway/requirements.txt
 
-# --- USB gadget prerequisites ---
-# configfs + the composite + dwc3 OTG modules must load at boot.
+# --- USB gadget modules, loaded at boot ---
 cat > /etc/modules-load.d/kvm.conf <<'EOF'
 libcomposite
-dwc3
 usb_f_hid
 usb_f_mass_storage
 usb_f_ncm
 EOF
-# configfs mount (most images already mount it; ensure it)
-grep -q configfs /etc/fstab || echo "none /sys/kernel/config configfs defaults 0 0" >> /etc/fstab
 
-# NOTE (hardware bring-up TODO): the Type-C/USB3 port must be in peripheral/OTG
-# (dr_mode). On Orange Pi 5 Plus this is a device-tree setting (usbdrd3 dr_mode
-# = "otg" or "peripheral"). Ubuntu-Rockchip exposes overlays under
-# /boot/firmware/; enable the OTG/peripheral overlay there, or ship a .dtbo.
-# Left as a documented step because it is board/kernel-revision specific.
+# --- boot options: the HDMI input on, the USB-C port as a device (it is the target's keyboard) ---
+if [ "$FAMILY" = radxa ]; then
+  for o in $OVERLAYS; do mv "/boot/dtbo/$o.disabled" "/boot/dtbo/$o"; done
+else
+  l=""; for o in $OVERLAYS; do l="$l device-tree/rockchip/overlay/$o"; done
+  echo "U_BOOT_FDT_OVERLAYS=\"${l# }\"" >> /etc/default/u-boot
+fi
+u-boot-update
+cat /boot/extlinux/extlinux.conf
+
+# --- accounts: one, `moorai`, whose password each board gets at its first start (firstboot.sh) ---
+useradd -m -s /bin/bash -G sudo,video moorai
+passwd -l moorai
+if [ "$FAMILY" = radxa ]; then
+  # The first start makes radxa/radxa and rock/rock, and turns SSH off.
+  sed -i -E '/^\s*(add_user|user_append_group)\b/d; /^\s*disable_service ssh/d; /^\s*if headless enable_service ssh/d' /mnt/setup/before.txt
+else
+  # cloud-init makes ubuntu/ubuntu.
+  cat > /mnt/setup/user-data <<'EOF'
+#cloud-config
+# The board's account is "moorai"; its password is the access code.
+users: []
+ssh_pwauth: true
+EOF
+fi
+systemctl enable ssh.service || systemctl enable ssh.socket
 
 # --- services ---
 systemctl enable kvm-gadget.service kvm-gateway.service kvm-firstboot.service kvm-enroll.service
-# The agent (build.sh put it there, signature checked) starts once the board is enrolled.
 /usr/local/bin/it-ai --version
 ln -sf /opt/kvm/system/kvm-enroll.sh /usr/local/bin/kvm-enroll
 chmod 600 /etc/kvm/gateway.env
+cp /opt/kvm/image/setup-readme.txt /mnt/setup/MOORAI.TXT
 
 # Each board makes its own at first boot. The hub tells devices apart by the machine id, so two
 # boards flashed from one image must not share it (nor their SSH host keys).
 truncate -s 0 /etc/machine-id
 rm -f /var/lib/dbus/machine-id /etc/ssh/ssh_host_*
+cat > /etc/systemd/system/kvm-hostkeys.service <<'EOF'
+[Unit]
+Description=SSH host keys of this board
+Before=ssh.service ssh.socket
+ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
 
-# --- hostname / identity ---
-echo "haive-kvm" > /etc/hostname
-sed -i 's/127.0.1.1.*/127.0.1.1\thaive-kvm/' /etc/hosts || true
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -A
 
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl enable kvm-hostkeys.service
+
+# --- hostname ---
+echo "moorai-kvm" > /etc/hostname
+sed -i '/^127\.0\.1\.1/d' /etc/hosts; printf '127.0.1.1\tmoorai-kvm\n' >> /etc/hosts
+[ "$FAMILY" != radxa ] || sed -i '/^\s*update_generic_hostname/d' /mnt/setup/before.txt
+
+apt-get clean
+rm -rf /var/lib/apt/lists/* /tmp/* /root/.cache
 echo "customize-rootfs: done"

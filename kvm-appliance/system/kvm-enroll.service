@@ -6,6 +6,9 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/opt/kvm/system/kvm-enroll.sh --boot
+# No network yet, or the hub is away: try again.
+Restart=on-failure
+RestartSec=30
 
 [Install]
 WantedBy=multi-user.target
