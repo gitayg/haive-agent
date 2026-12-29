@@ -59,7 +59,7 @@ The hub has the image and the guide: **Add device**, then **Set up a KVM board**
    settings file from the hub, `moorai-kvm.txt`, onto it.
 3. Wire it. HDMI: from the computer's output to the board's **HDMI IN** (Orange Pi 5: to the capture stick). USB: from the
    board's USB-C data port to the computer, for keyboard, mouse and virtual drive. Network: a cable. Power: the board's own
-   supply (ROCK 5T: 12 V on the barrel socket; it is not powered over USB-C).
+   supply (ROCK 5T: a 9 to 20 V adapter on the DC socket; it is not powered over USB-C).
 4. Start it. Within a few minutes it is in the inventory with a KVM badge and **Open KVM console**.
 
 The settings file is read once and deleted, as it holds an enrollment token. Its access code opens the console and is the
