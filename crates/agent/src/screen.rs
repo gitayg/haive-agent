@@ -64,6 +64,8 @@ pub fn capabilities() -> serde_json::Value {
         "codecs": codecs,
         "sas": crate::securedesk::sas_available(),
         "clipboard": true,
+        // POST /screen/rtc: the live screen and input straight over the LAN (webrtc/screen.rs).
+        "rtc": true,
         "headless_build": !cfg!(feature = "screen"),
     })
 }

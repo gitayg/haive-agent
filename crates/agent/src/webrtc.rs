@@ -20,6 +20,8 @@
 //!   message), `{"cols":C,"rows":R}` = resize.
 //! - device → browser: binary = output, in order from N; text `{"ended":true}` = the shell exited.
 //!
+//! Remote control (agent 3.58.0) uses the same loop with a channel of its own: `screen.rs`.
+//!
 //! Under strict governance the device takes no shell over WebRTC: its shells are bound to the
 //! controller an approver approved, and audited line by line through that route.
 use std::collections::{HashMap, VecDeque};
@@ -43,6 +45,14 @@ const CHUNK: usize = 16 * 1024;
 /// A peer that has not connected by now is dropped (the browser has kept the hub route).
 const CONNECT_BY: Duration = Duration::from_secs(20);
 
+pub mod screen;
+
+/// What a peer's channel carries.
+enum Use {
+    Shell(String),
+    Screen(screen::Work),
+}
+
 enum Msg {
     Peer(Box<Peer>),
     Out(u64, Vec<u8>),
@@ -54,7 +64,7 @@ enum Msg {
 struct Peer {
     id: u64,
     rtc: Rtc,
-    sid: String,
+    what: Use,
     cid: Option<ChannelId>,
     created: Instant,
     connected: bool,
@@ -164,6 +174,35 @@ pub fn answer(sid: &str, offer_sdp: &str) -> Result<String, (u16, String)> {
     if !crate::shell::exists(sid) {
         return Err((404, "no shell session".into()));
     }
+    connect(offer_sdp, |_, _, _| Use::Shell(sid.to_string()))
+}
+
+/// POST /screen/rtc: answer the browser's offer for the live screen. Returns the answer SDP and
+/// the lease the hub renews it by.
+pub fn answer_screen(offer_sdp: &str, input: bool, actor: &str, desk: screen::Desk) -> Result<(String, String), (u16, String)> {
+    if crate::gov::strict() {
+        return Err((403, "strict governance: remote control stays on its approved route".into()));
+    }
+    let grant = screen::grant(input, actor)?;
+    let key = grant.key.clone();
+    let r = connect(offer_sdp, |id, tx, queued| {
+        let (tx, queued) = (tx.clone(), queued.clone());
+        Use::Screen(screen::work(grant, desk, move |b| {
+            queued.fetch_add(b.len(), Ordering::Relaxed);
+            tx.send(Msg::Out(id, b)).is_ok()
+        }))
+    });
+    match r {
+        Ok(sdp) => Ok((sdp, key)),
+        Err(e) => {
+            screen::end(&key);
+            Err(e)
+        }
+    }
+}
+
+/// Answer an offer with this device's LAN addresses and hand the peer to the loop.
+fn connect(offer_sdp: &str, what: impl FnOnce(u64, &Sender<Msg>, &Arc<AtomicUsize>) -> Use) -> Result<String, (u16, String)> {
     let lan = lan_addrs();
     if lan.is_empty() {
         return Err((409, "this device has no private LAN address".into()));
@@ -181,15 +220,16 @@ pub fn answer(sid: &str, offer_sdp: &str) -> Result<String, (u16, String)> {
     }
     let ans = rtc.sdp_api().accept_offer(offer).map_err(|e| (400, format!("offer not accepted: {e}")))?;
     static N: AtomicU64 = AtomicU64::new(1);
+    let (id, queued) = (N.fetch_add(1, Ordering::Relaxed), Arc::new(AtomicUsize::new(0)));
     let peer = Peer {
-        id: N.fetch_add(1, Ordering::Relaxed),
+        id,
         rtc,
-        sid: sid.to_string(),
+        what: what(id, &tx, &queued),
         cid: None,
         created: Instant::now(),
         connected: false,
         queue: VecDeque::new(),
-        queued: Arc::new(AtomicUsize::new(0)),
+        queued,
         stop: Arc::new(AtomicBool::new(false)),
         pump: false,
         ended: false,
@@ -225,16 +265,25 @@ fn pump(id: u64, sid: String, mut from: usize, tx: Sender<Msg>, queued: Arc<Atom
 
 /// A text message from the browser: where to start the output, or a resize.
 fn control(p: &mut Peer, text: &[u8], tx: &Sender<Msg>) {
+    let sid = match &p.what {
+        Use::Shell(sid) => sid.clone(),
+        Use::Screen(w) => {
+            if !screen::message(w, text) {
+                p.rtc.disconnect();
+            }
+            return;
+        }
+    };
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(text) else { return };
     if let Some(from) = v.get("from").and_then(|f| f.as_u64()) {
         if !p.pump {
             p.pump = true;
-            let (id, sid, tx, q, stop) = (p.id, p.sid.clone(), tx.clone(), p.queued.clone(), p.stop.clone());
+            let (id, sid, tx, q, stop) = (p.id, sid.clone(), tx.clone(), p.queued.clone(), p.stop.clone());
             let _ = std::thread::Builder::new().name("webrtc-pump".into()).spawn(move || pump(id, sid, from as usize, tx, q, stop));
         }
     }
     if let (Some(c), Some(r)) = (v.get("cols").and_then(|x| x.as_u64()), v.get("rows").and_then(|x| x.as_u64())) {
-        let _ = crate::shell::resize(&p.sid, c.clamp(1, 1000) as u16, r.clamp(1, 1000) as u16);
+        let _ = crate::shell::resize(&sid, c.clamp(1, 1000) as u16, r.clamp(1, 1000) as u16);
     }
 }
 
@@ -283,11 +332,15 @@ fn poll(p: &mut Peer, tx: &Sender<Msg>) -> Instant {
                 Event::Connected => p.connected = true,
                 Event::ChannelOpen(cid, _) => {
                     p.cid = Some(cid);
-                    crate::monitor::record("the dashboard", "shell", "the shell is connected straight over the LAN (WebRTC), not through the hub", "", None, Duration::ZERO);
+                    let (kind, what) = match &p.what {
+                        Use::Shell(_) => ("shell", "the shell is"),
+                        Use::Screen(_) => ("screen", "remote control is"),
+                    };
+                    crate::monitor::record("the dashboard", kind, &format!("{what} connected straight over the LAN (WebRTC), not through the hub"), "", None, Duration::ZERO);
                 }
                 Event::ChannelData(d) => {
                     if d.binary {
-                        if !crate::shell::input(&p.sid, &d.data) {
+                        if !matches!(&p.what, Use::Shell(sid) if crate::shell::input(sid, &d.data)) {
                             p.rtc.disconnect();
                         }
                     } else {
@@ -343,6 +396,9 @@ fn run(rx: Receiver<Msg>, tx: Sender<Msg>) {
         let now = Instant::now();
         for p in peers.iter_mut() {
             let _ = p.rtc.handle_input(Input::Timeout(now));
+            if matches!(&p.what, Use::Screen(w) if !w.grant.live()) {
+                p.rtc.disconnect();
+            }
         }
         peers.retain(|p| {
             let keep = p.rtc.is_alive() && (p.connected || p.created.elapsed() < CONNECT_BY);

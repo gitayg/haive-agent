@@ -43,7 +43,7 @@ pub fn allow_webrtc(port: u16) {
         let _ = netsh(&delete_udp_args());
         match netsh(&add_udp_args(port)) {
             Ok(o) if o.status.success() => println!("firewall: rule \"{RULE_UDP}\" allows UDP {port} from the local subnet"),
-            _ => eprintln!("firewall: could not add rule \"{RULE_UDP}\" (not elevated?) — the dashboard shell keeps the hub route"),
+            _ => eprintln!("firewall: could not add rule \"{RULE_UDP}\" (not elevated?) — the dashboard keeps the hub route"),
         }
     });
 }

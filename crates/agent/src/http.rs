@@ -567,6 +567,7 @@ fn privileged_path(path: &str) -> bool {
         "/exec"
             | "/frame"
             | "/screen"
+            | "/screen/rtc"
             | "/displays"
             | "/logsearch"
             | "/isolate"
@@ -799,6 +800,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Post, "/ai/apply") => ai_apply_forward(&mut req),
         (Method::Get, "/frame") => frame_ep(cfg, &url),
         (Method::Get, "/screen") => screen_ep(cfg, &url),
+        (Method::Post, "/screen/rtc") => screen_rtc_ep(&mut req, &url, cfg, tx, &actor),
         (Method::Get, "/displays") => json_resp(&displays_json(), 200),
         (Method::Get, "/logsearch") => logsearch_ep(&url),
         (Method::Post, "/isolate") => isolate_ep(&url),
@@ -1551,22 +1553,49 @@ fn frame_ep(cfg: &Config, url: &str) -> Resp {
     }
 }
 
-/// GET /screen → one delta update (docs/SCREEN-PROTOCOL.md). A session-0
-/// service has no desktop, so it goes through the console-session helper.
+/// GET /screen → one delta update (docs/SCREEN-PROTOCOL.md).
 fn screen_ep(cfg: &Config, url: &str) -> Resp {
     let query = url.split_once('?').map(|(_, q)| q).unwrap_or("");
-    #[cfg(windows)]
-    let reply = if crate::winsession::is_session0() {
-        match crate::winsession::screen(query) {
-            Ok(r) => r,
-            Err(reason) => return Response::from_string(reason).with_status_code(503),
-        }
-    } else {
-        crate::screen::handle(&grabber_for(cfg, url), cfg.quality, cfg.max_width, query)
-    };
-    #[cfg(not(windows))]
-    let reply = crate::screen::handle(&grabber_for(cfg, url), cfg.quality, cfg.max_width, query);
+    let reply = screen_reply(&grabber_for(cfg, url), cfg.quality, cfg.max_width, query);
     Response::from_data(reply.body).with_header(hdr("Content-Type", reply.ctype)).with_status_code(reply.status)
+}
+
+/// One `/screen` answer. A session-0 service has no desktop, so it goes through the
+/// console-session helper.
+fn screen_reply(grabber: &Grabber, quality: u8, max_width: u32, query: &str) -> crate::screen::Reply {
+    #[cfg(windows)]
+    if crate::winsession::is_session0() {
+        return crate::winsession::screen(query)
+            .unwrap_or_else(|reason| crate::screen::Reply { status: 503, ctype: "text/plain; charset=utf-8", body: reason.into_bytes() });
+    }
+    crate::screen::handle(grabber, quality, max_width, query)
+}
+
+/// POST /screen/rtc?input=0|1 with the browser's SDP offer → the answer SDP and a lease
+/// (webrtc/screen.rs): remote control straight over the LAN. `?lease=K&input=0|1` renews it, and
+/// `?lease=K&end=1` ends it. Only the hub calls this, after its own checks, and `input` is its word.
+fn screen_rtc_ep(req: &mut Request, url: &str, cfg: &Config, tx: &Sender<Ev>, actor: &str) -> Resp {
+    use crate::webrtc::screen;
+    let input = query_val(url, "input").as_deref() == Some("1");
+    if let Some(key) = query_val(url, "lease") {
+        let n = if query_val(url, "end").as_deref() == Some("1") { screen::end(&key) } else { screen::renew(&key, input) };
+        return match n {
+            Some(n) => json_resp(&serde_json::json!({"ok": true, "input_events": n}), 200),
+            None => json_resp(&serde_json::json!({"ok": false, "error": "no such connection"}), 404),
+        };
+    }
+    let mut body = String::new();
+    let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 64 * 1024), &mut body);
+    let offer = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v.get("sdp").and_then(|s| s.as_str()).map(String::from)).unwrap_or_default();
+    let (grabber, quality, max_width, tx) = (cfg.grabber.clone(), cfg.quality, cfg.max_width, tx.clone());
+    let desk = screen::Desk {
+        screen: std::sync::Arc::new(move |q| screen_reply(&grabber, quality, max_width, q)),
+        input: std::sync::Arc::new(move |ev| input_ep(ev, &tx)),
+    };
+    match crate::webrtc::answer_screen(&offer, input, actor, desk) {
+        Ok((sdp, lease)) => json_resp(&serde_json::json!({"ok": true, "type": "answer", "sdp": sdp, "lease": lease}), 200),
+        Err((st, e)) => json_resp(&serde_json::json!({"ok": false, "error": e}), st),
+    }
 }
 
 /// POST /sas → Ctrl+Alt+Del (Windows service only).

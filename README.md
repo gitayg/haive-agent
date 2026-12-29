@@ -1143,6 +1143,13 @@ end sealed, so the hub cannot put itself in between. It says which way it took; 
 losing a connection. `itai` still checks in through the hub every 30 s, so revoking its token ends a direct
 proxy too; so does the hub being away for 2 minutes. `--relay` never goes direct. Each end sees the other's
 IP address, and the hub's UDP port sees both.
+3.58.0: Remote control goes straight over the LAN. When the browser and the device are on one network,
+the live screen, mouse and keyboard use a WebRTC data channel (as the dashboard shell does since
+3.36.0) and no longer pass through the hub, with "LAN direct" in the viewer's status line. The hub
+still decides: it says whether the viewer may use the mouse and keyboard, and the device closes a
+channel the hub has not renewed for 30 s. No LAN path, or a channel that drops: the hub route, in the
+same session. On Windows the firewall rule for it needs an elevated agent (the Windows service).
+Refused under strict governance. Protocol: docs/SCREEN-PROTOCOL.md. Needs hub 3.87.0.
 
 Design: [docs/PQ-CHANNEL.md](docs/PQ-CHANNEL.md) section 6. SOC 2 mapping:
 [docs/SOC2-CONTROLS.md](docs/SOC2-CONTROLS.md).

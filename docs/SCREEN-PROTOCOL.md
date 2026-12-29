@@ -134,6 +134,31 @@ session, the same one that injects input. On Linux the agent needs the desktop's
 the clipboard handle for the agent's lifetime, because on X11 the content lives only as long
 as its owner.
 
+## Over the LAN (agent 3.58.0, `POST /screen/rtc`)
+
+The same frames and input on a WebRTC data channel between the browser and the device, when both
+are on one network. The hub carries only the offer and the answer, and a lease.
+
+- `POST /screen/rtc?input=0|1` with `{"sdp": "<offer>"}` → `{"ok": true, "type": "answer", "sdp", "lease"}`.
+  `input` is the hub's word on whether this viewer may use the mouse and keyboard. `403` under strict
+  governance, `409` with no private LAN address, `429` with 8 viewers already connected.
+- `POST /screen/rtc?lease=<lease>&input=0|1` → `{"ok": true, "input_events": n}`: the hub renews it, saying
+  again whether input is allowed, and learns how many input events there were since the last time. A
+  lease not renewed for 30 s ends the channel. `404` = there is no such channel.
+- `POST /screen/rtc?lease=<lease>&end=1` → the same answer; the channel closes. Works for 60 s after it has.
+
+The path is privileged, and LAN-direct and E2E1 callers have no capability for it: only the hub calls it.
+
+On the channel, which is ordered and reliable:
+- browser → device, text: `{"id": N, "q": "sid=…&ack=…&codec=…&q=…&w=…"}` asks for one update (the
+  `/screen` query; other parameters are dropped), `{"ev": {…}}` is one `/input` body. Waiting moves
+  collapse into the last one; clicks and keys keep their order.
+- device → browser, binary, one byte stream cut into messages anywhere: per answer `id` u32, `status`
+  u16, `len` u32 (little-endian), then `len` bytes, the body `GET /screen` would have had.
+
+A `/screen` session (`sid`) is the same on both routes, so a viewer whose channel drops goes on over
+the hub.
+
 ## Adaptive quality
 
 The viewer owns the control loop: it measures round-trip time and bytes per
@@ -142,5 +167,5 @@ agent only honours the clamped values.
 
 ## Capabilities
 
-The agent's hello `info` carries `"screen": {"proto": 1, "codecs": ["tiles", "h264"?], "sas": bool, "clipboard": bool}`
+The agent's hello `info` carries `"screen": {"proto": 1, "codecs": ["tiles", "h264"?], "sas": bool, "clipboard": bool, "rtc": bool}`
 so the hub can decide whether to use `/screen` at all and which codec to ask for.
