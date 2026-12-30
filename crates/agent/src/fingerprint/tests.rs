@@ -234,18 +234,18 @@ fn what_a_switch_knows_is_connected() {
         (o(&fdb, &[0, 0x11, 0x22, 0x33, 0x44, 0x55]), "int:1"), (o(&fdb, &[0, 0x1b, 0x63, 9, 9, 9]), "int:0"),
         (o(&lldp, &[3, 7, 1, 3, 2]), "Gi1/0/2"),
         (camera(4), "int:4"), (camera(5), "hex:accc8e010203"), (camera(6), "int:3"), (camera(7), "hex:accc8e010203"), (camera(9), "axis-lobby"), (camera(10), "Linux"),
-        (o(&lldp, &[4, 2, 1, 3, 900, 2, 1, 1, 4, 10, 1, 0, 7]), "int:2"),
+        (o(&lldp, &[4, 2, 1, 3, 900, 2, 1, 1, 4, 203, 0, 113, 7]), "int:2"),
         (inventory(3), "9.80.3.1"), (inventory(5), "Axis"), (inventory(6), "P3225-LV"),
-        (o(&cdp, &[4, 10101, 1]), "hex:0a010008"), (o(&cdp, &[5, 10101, 1]), "sip88xx.12-8-1"), (o(&cdp, &[6, 10101, 1]), "SEP001B63010203"), (o(&cdp, &[8, 10101, 1]), "Cisco IP Phone 8841"),
-        (o(&arp, &[1, 10, 1, 0, 8]), "hex:001b63010203"), (o(&arp, &[1, 10, 9, 0, 4]), "hex:001c06aabbcc"), (o(&arp, &[1, 10, 9, 0, 255]), "hex:ffffffffffff"),
+        (o(&cdp, &[4, 10101, 1]), "hex:cb007108"), (o(&cdp, &[5, 10101, 1]), "sip88xx.12-8-1"), (o(&cdp, &[6, 10101, 1]), "SEP001B63010203"), (o(&cdp, &[8, 10101, 1]), "Cisco IP Phone 8841"),
+        (o(&arp, &[1, 203, 0, 113, 8]), "hex:001b63010203"), (o(&arp, &[1, 198, 51, 100, 4]), "hex:001c06aabbcc"), (o(&arp, &[1, 198, 51, 100, 255]), "hex:ffffffffffff"),
     ]);
     let (mut s, _) = Snmp::open(ME, port, "ro").unwrap();
     let v = switch::read(&mut s, true).unwrap();
     let near = |i: usize| ["by", "port", "mac", "ip", "name", "maker", "model", "firmware"].map(|k| v["near"][i][k].as_str().unwrap().to_string());
-    assert_eq!(near(0), ["lldp", "Gi1/0/2", "ac:cc:8e:01:02:03", "10.1.0.7", "axis-lobby", "Axis", "P3225-LV", "9.80.3.1"]);
-    assert_eq!(near(1), ["cdp", "Gi1/0/1", "", "10.1.0.8", "SEP001B63010203", "Cisco", "IP Phone 8841", "sip88xx.12-8-1"]);
+    assert_eq!(near(0), ["lldp", "Gi1/0/2", "ac:cc:8e:01:02:03", "203.0.113.7", "axis-lobby", "Axis", "P3225-LV", "9.80.3.1"]);
+    assert_eq!(near(1), ["cdp", "Gi1/0/1", "", "203.0.113.8", "SEP001B63010203", "Cisco", "IP Phone 8841", "sip88xx.12-8-1"]);
     assert_eq!(v["ports"], json!([{"mac": "00:1b:63:01:02:03", "port": "Gi1/0/1", "n": 2}, {"mac": "00:1b:63:01:02:04", "port": "Gi1/0/1", "n": 2}, {"mac": "ac:cc:8e:01:02:03", "port": "Gi1/0/2", "n": 1}]));
-    assert_eq!(v["arp"], json!([{"ip": "10.1.0.8", "mac": "00:1b:63:01:02:03", "local": false}, {"ip": "10.9.0.4", "mac": "00:1c:06:aa:bb:cc", "local": false}]));
+    assert_eq!(v["arp"], json!([{"ip": "203.0.113.8", "mac": "00:1b:63:01:02:03", "local": false}, {"ip": "198.51.100.4", "mac": "00:1c:06:aa:bb:cc", "local": false}]));
     assert_eq!(v["cut"], false);
 
     let (mut s, _) = Snmp::open(ME, fake("ro", vec![(SYS_DESCR.to_vec(), "a printer")]), "ro").unwrap();
