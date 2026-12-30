@@ -245,7 +245,7 @@ fn what_a_switch_knows_is_connected() {
     assert_eq!(near(0), ["lldp", "Gi1/0/2", "ac:cc:8e:01:02:03", "203.0.113.7", "axis-lobby", "Axis", "P3225-LV", "9.80.3.1"]);
     assert_eq!(near(1), ["cdp", "Gi1/0/1", "", "203.0.113.8", "SEP001B63010203", "Cisco", "IP Phone 8841", "sip88xx.12-8-1"]);
     assert_eq!(v["ports"], json!([{"mac": "00:1b:63:01:02:03", "port": "Gi1/0/1", "n": 2}, {"mac": "00:1b:63:01:02:04", "port": "Gi1/0/1", "n": 2}, {"mac": "ac:cc:8e:01:02:03", "port": "Gi1/0/2", "n": 1}]));
-    assert_eq!(v["arp"], json!([{"ip": "203.0.113.8", "mac": "00:1b:63:01:02:03", "local": false}, {"ip": "198.51.100.4", "mac": "00:1c:06:aa:bb:cc", "local": false}]));
+    assert_eq!(v["arp"], json!([{"ip": "198.51.100.4", "mac": "00:1c:06:aa:bb:cc", "local": false}, {"ip": "203.0.113.8", "mac": "00:1b:63:01:02:03", "local": false}]));
     assert_eq!(v["cut"], false);
 
     let (mut s, _) = Snmp::open(ME, fake("ro", vec![(SYS_DESCR.to_vec(), "a printer")]), "ro").unwrap();
