@@ -377,6 +377,10 @@ fn classify(hay: &str, ports: &[u16]) -> Option<String> {
     if any(&["_raop", "_spotify-connect", "sonos", "echo", "homepod", "nest mini", "nest audio", "google home", "speaker", "audioaccessory"]) {
         return Some("speaker".into());
     }
+    // Before HomeKit, which some routers speak too (Linksys Velop).
+    if any(&["internetgateway", "wanconnection", "linksys", "velop"]) {
+        return Some("router / gateway".into());
+    }
     if any(&["_hap", "homekit", "tasmota", "shelly", "esp8266", "esp32", "tuya", "smartthings", "hue", "thermostat", "doorbell"]) {
         return Some("IoT / smart-home".into());
     }
@@ -447,6 +451,7 @@ mod tests {
         assert_eq!(classify("_googlecast", &[]).as_deref(), Some("media / TV"));
         assert_eq!(classify("sonos play:1", &[]).as_deref(), Some("speaker"));
         assert_eq!(classify("", &[3389, 445, 139]).as_deref(), Some("computer (Windows)"));
+        assert_eq!(classify("linksys whw03 _hap", &[]).as_deref(), Some("router / gateway"));
         assert_eq!(classify("", &[]), None);
     }
 

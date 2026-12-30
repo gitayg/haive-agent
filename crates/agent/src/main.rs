@@ -30,6 +30,7 @@ mod isolate;
 mod netscan;
 mod identify;
 mod doing;
+mod machine;
 mod fingerprint;
 mod snmp;
 mod logfile;
@@ -395,6 +396,12 @@ fn collect_sysinfo() -> serde_json::Value {
         "microphones": microphones,
         "screen": screen::capabilities(),
     });
+    if let Some(b) = machine::os_build() {
+        info["os_build"] = serde_json::json!(b);
+    }
+    if let Some(m) = machine::report() {
+        info["machine"] = m;
+    }
     if it_ai_crypto::FIPS {
         info["fips"] = serde_json::json!(true);
     }

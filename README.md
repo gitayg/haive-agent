@@ -630,6 +630,9 @@ From 3.62.0: `GET /identify/status?ip=` says what is being asked of that address
 `/identify` and `/fingerprint` refuse when another device has the address on this network. A Linksys router gives its model
 and firmware without a login (JNAP `GetDeviceInfo`), a cable modem in its SNMP description (DOCSIS).
 
+From 3.63.0 a check-in also has the computer's maker, model and BIOS version (`machine`) and the exact version of its
+system (`os_build`). Its serial number is not read.
+
 SNMPv3 (3.60.0, `snmp.rs`, `crates/crypto/src/usm.rs`): a user with MD5, SHA-1 or SHA-2 authentication, and no
 encryption, AES-128 or AES-256 (both ways makers lengthen a short key for it). DES is not supported, nor MD5 and SHA-1 in
 the FIPS build. An answer counts only if it is signed with the user's key, and encrypted if the login is. When a device
