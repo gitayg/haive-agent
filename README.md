@@ -631,7 +631,8 @@ From 3.62.0: `GET /identify/status?ip=` says what is being asked of that address
 and firmware without a login (JNAP `GetDeviceInfo`), a cable modem in its SNMP description (DOCSIS).
 
 From 3.63.0 a check-in also has the computer's maker, model and BIOS version (`machine`) and the exact version of its
-system (`os_build`). Its serial number is not read.
+system (`os_build`). Its serial number is not read. From 3.64.0 the title of an
+error or login page ("404 Not Found") is not taken for a device's model.
 
 SNMPv3 (3.60.0, `snmp.rs`, `crates/crypto/src/usm.rs`): a user with MD5, SHA-1 or SHA-2 authentication, and no
 encryption, AES-128 or AES-256 (both ways makers lengthen a short key for it). DES is not supported, nor MD5 and SHA-1 in

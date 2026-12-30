@@ -265,7 +265,7 @@ fn try_http(url: &str, f: &mut Found) -> bool {
         Err(ureq::Error::Status(_, resp)) => (resp.header("Server").map(str::to_string), read_capped(resp)),
         Err(_) => return false,
     };
-    let title = body.as_deref().and_then(html_title);
+    let title = body.as_deref().and_then(html_title).filter(|t| !no_name(t));
     if server.is_some() && f.http_server.is_none() {
         f.http_server = server.and_then(|s| clean(&s));
     }
@@ -287,6 +287,15 @@ pub(crate) fn html_title(body: &str) -> Option<String> {
     let gt = lower[start..].find('>')? + start + 1;
     let end = lower[gt..].find("</title>")? + gt;
     clean(&body[gt..end])
+}
+
+/// The title of an error or login page says nothing about the device: "404 Not Found" is no model.
+fn no_name(t: &str) -> bool {
+    let t = t.trim().to_lowercase();
+    let (num, rest) = t.split_at(t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len()));
+    let code = num.len() == 3 && matches!(num.as_bytes()[0], b'3'..=b'5') && !rest.starts_with(char::is_alphabetic) && (rest.is_empty() || rest.contains(char::is_alphabetic));
+    code || ["not found", "forbidden", "unauthorized", "bad request", "access denied", "service unavailable", "error", "redirect"].iter().any(|w| t.contains(w))
+        || ["login", "log in", "sign in", "index", "home", "welcome", "untitled", "document", "loading", "loading...", "web", "index of /", "webui", "web ui"].contains(&t.as_str())
 }
 
 fn http_get_text(url: &str) -> Option<String> {
@@ -435,6 +444,16 @@ mod tests {
     fn html_title_extracts() {
         assert_eq!(html_title("<html><head><TITLE>DS220+ - Synology</TITLE></head>").as_deref(), Some("DS220+ - Synology"));
         assert_eq!(html_title("<html>no title here</html>"), None);
+    }
+
+    #[test]
+    fn an_error_page_is_not_a_model() {
+        for t in ["404 Not Found", "403 - Forbidden", "401", "Error", "301 Moved Permanently", "Login", " Sign in ", "Page not found"] {
+            assert!(no_name(t), "{t}");
+        }
+        for t in ["DS220+ - Synology", "HP LaserJet 400 M401dn", "EMTA62-2", "500GP Printer", "ARRIS", "3400cn", "WebControl X-401"] {
+            assert!(!no_name(t), "{t}");
+        }
     }
 
     #[test]
