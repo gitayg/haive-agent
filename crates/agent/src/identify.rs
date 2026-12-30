@@ -21,6 +21,7 @@
 //! Nothing here is guessed from thin air: a field is filled only from something the device
 //! actually returned, and `confidence` says how strong that evidence is.
 
+use crate::doing::step;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
@@ -116,8 +117,12 @@ pub fn identify(ip: Ipv4Addr, class: NetClass, mode: Mode, ports: &[u16]) -> Ide
     }
 
     let mut f = Found::default();
+    let _doing = crate::doing::Doing::with(ip);
+    step("asking what it is over UPnP");
     ssdp_probe(ip, &mut f);
+    step("asking its name and services over Bonjour (mDNS)");
     mdns_probe(ip, &mut f);
+    step("reading the title of its web page");
     http_probe(ip, ports, &mut f);
 
     reconcile(f, ports, &mut id);

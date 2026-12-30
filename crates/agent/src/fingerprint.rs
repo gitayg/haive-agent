@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::doing::step;
 use crate::netscan::{Mode, NetClass};
 use crate::snmp::{self, Snmp};
 use it_ai_crypto::usm::{Auth, Priv};
@@ -120,20 +121,59 @@ pub fn run(v: &Value) -> Result<Value, String> {
     if !crate::netscan::is_local_ipv4(ip) {
         return Err("that address is not on one of this device's own subnets".into());
     }
+    let _doing = crate::doing::Doing::with(ip);
+    let matched = same_device(ip, v)?;
     let (l, unknown) = logins(v);
-    let mut f = probe(ip, class, &l);
+    let mut f = probe(ip, class, &l, v["maker"].as_str().unwrap_or(""));
     if unknown {
         f.problems.push("SNMPv3: this agent does not have the login's method (a FIPS build has no MD5 or SHA-1)".into());
     }
     let weak: Vec<Value> = f.weak.iter().map(|(id, sev, text)| json!({"id": id, "severity": sev, "text": text})).collect();
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    Ok(json!({"ip": ip.to_string(), "maker": f.maker, "model": f.model, "firmware": f.firmware, "os": f.os, "name": f.name, "sources": f.sources, "weak": weak, "problems": f.problems, "switch": f.switch, "at": at}))
+    Ok(json!({"ip": ip.to_string(), "maker": f.maker, "model": f.model, "firmware": f.firmware, "os": f.os, "name": f.name, "sources": f.sources, "weak": weak, "problems": f.problems, "switch": f.switch, "mac_matched": matched, "at": at}))
 }
 
-fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins) -> Found {
+/// Two networks can use one address (192.168.1.1): with the hardware address the hub means in
+/// `mac`, refuse when another device has the address on the network this one is on now.
+/// `Ok(true)`: its hardware address was seen and is the one meant.
+pub fn same_device(ip: Ipv4Addr, v: &Value) -> Result<bool, String> {
+    let Some(want) = v["mac"].as_str().filter(|m| !m.is_empty()) else { return Ok(false) };
+    step("checking it is the same device");
+    // Anything sent to it makes the system look up its hardware address.
+    let _ = tcp(ip, 80);
+    match crate::netscan::arp_table().get(&ip.to_string()) {
+        Some(m) if !m.eq_ignore_ascii_case(want) => Err(format!("not asked: {ip} is a different device ({m}) on the network this computer is on now")),
+        m => Ok(m.is_some()),
+    }
+}
+
+/// Why a device said nothing: "answers" (it is there, refusing a connection included), "silent"
+/// (on the network, or was a moment ago, and answers nothing) or "absent".
+pub fn reach(ip: Ipv4Addr) -> &'static str {
+    step("checking whether it answers at all");
+    let h: Vec<_> = PORTS.iter().map(|&p| std::thread::spawn(move || there(ip, p))).collect();
+    if h.into_iter().filter_map(|h| h.join().ok()).any(|x| x) {
+        "answers"
+    } else if crate::netscan::arp_table().contains_key(&ip.to_string()) {
+        "silent"
+    } else {
+        "absent"
+    }
+}
+
+fn there(ip: Ipv4Addr, port: u16) -> bool {
+    match TcpStream::connect_timeout(&SocketAddr::new(IpAddr::V4(ip), port), CONNECT) {
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::ConnectionRefused,
+    }
+}
+
+/// `maker`: whose hardware address it has, by the hub's list.
+fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins, maker: &str) -> Found {
     let ot = class == NetClass::Ot;
     let mut f = Found::default();
     // OT gear: one connection at a time. Elsewhere the ports are tried together.
+    step("looking for open ports");
     let open: Vec<u16> = if ot {
         OT_PORTS.iter().copied().filter(|p| tcp(ip, *p).is_some()).collect()
     } else {
@@ -143,21 +183,27 @@ fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins) -> Found {
     let has = |p: u16| open.contains(&p);
 
     if has(102) {
+        step("asking its model over Siemens S7");
         ot::s7(ip, 102, &mut f);
     }
     if has(502) {
+        step("asking its model over Modbus");
         ot::modbus(ip, 502, &mut f);
     }
     if has(44818) {
+        step("asking its model over EtherNet/IP");
         ot::enip(ip, 44818, &mut f);
     }
+    step("asking its model and firmware over SNMP");
     let device = snmp(ip, 161, l, &mut f);
-    web::probe(ip, &open, ot, l, &mut f);
+    web::probe(ip, &open, ot, l, maker, &mut f);
     if has(631) && !f.complete() {
+        step("asking its model and firmware as a printer (IPP)");
         web::ipp(ip, 631, &mut f);
     }
 
     if has(23) {
+        step("checking Telnet");
         let banner = greeting(ip, 23);
         // "MikroTik v6.49.10 (stable)"
         if let Some(v) = after(&banner, "MikroTik v") {
@@ -166,6 +212,7 @@ fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins) -> Found {
         f.weak("telnet", "high", "Telnet is on: logins cross the network readable. Turn it off and use SSH.".into());
     }
     if has(21) && !ot {
+        step("checking FTP");
         let banner = greeting(ip, 21);
         if let Some(v) = after(&banner, "(MikroTik ").map(|v| v.trim_end_matches(')')) {
             f.add("ftp", "MikroTik", "", v);
@@ -177,6 +224,7 @@ fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins) -> Found {
         }
     }
     if has(22) {
+        step("checking SSH");
         let b = greeting(ip, 22);
         if b.starts_with("SSH-1.") {
             f.weak("ssh1", "high", "SSH version 1 is accepted; it can be broken. Allow version 2 only.".into());
@@ -184,12 +232,16 @@ fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins) -> Found {
     }
     for p in [443, 8443] {
         if has(p) {
+            step("checking its HTTPS");
             if let Some(v) = old_tls(ip, p) {
                 f.weak("old-tls", "medium", format!("HTTPS on port {p} accepts {v}, which is no longer considered safe. Require TLS 1.2 or newer."));
             }
         }
     }
-    f.switch = device.and_then(|mut s| switch::read(&mut s, f.maker == "Cisco"));
+    f.switch = device.and_then(|mut s| {
+        step("asking what is connected to it");
+        switch::read(&mut s, f.maker == "Cisco")
+    });
     f
 }
 
@@ -331,6 +383,11 @@ fn snmp(ip: Ipv4Addr, port: u16, l: &Logins, f: &mut Found) -> Option<Snmp> {
             let g = |s: &mut Snmp, n| s.get(&[1, 3, 6, 1, 4, 1, 6574, 1, 5, n, 0]);
             (g(&mut s, 1), g(&mut s, 3).map(|v| v.trim_start_matches("DSM").trim().to_string()), "Synology")
         }
+        _ if descr.contains("SW_REV:") => {
+            let (mk, m, v) = cable_modem(&descr);
+            f.add("snmp", &mk, &m, &v);
+            return Some(s);
+        }
         _ => {
             let mk = entity(&mut s, 12).unwrap_or_default();
             let (m, v) = (entity(&mut s, 13), entity(&mut s, 10).or_else(|| entity(&mut s, 9)));
@@ -345,6 +402,15 @@ fn snmp(ip: Ipv4Addr, port: u16, l: &Logins, f: &mut Found) -> Option<Snmp> {
 // What a maker writes in a device's description, which SNMP and LLDP both give: (model, firmware).
 
 type Said = (Option<String>, Option<String>);
+
+/// Every cable modem's, by the DOCSIS standard: "… <<HW_REV: 1.0; VENDOR: SAGEMCOM; BOOTR: 2.4;
+/// SW_REV: 3.428.0; MODEL: F@ST3686>>" as (maker, model, firmware).
+fn cable_modem(d: &str) -> (String, String, String) {
+    let list = d.split_once("<<").map_or(d, |(_, r)| r);
+    let list = list.split(">>").next().unwrap_or(list);
+    let of = |k: &str| list.split(';').filter_map(|x| x.split_once(':')).find(|(n, _)| n.trim() == k).map(|(_, v)| v.trim().to_string()).unwrap_or_default();
+    (of("VENDOR"), of("MODEL"), of("SW_REV"))
+}
 
 /// "; AXIS P3225-LV; Network Camera; 9.80.3.1; Mar 11 2021; ..."
 fn axis(d: &str) -> Said {

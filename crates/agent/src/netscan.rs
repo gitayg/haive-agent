@@ -422,7 +422,7 @@ fn parse_local_subnets(text: &str) -> Vec<Cidr> {
 }
 
 /// IP -> MAC from the system ARP/neighbour table.
-fn arp_table() -> BTreeMap<String, String> {
+pub(crate) fn arp_table() -> BTreeMap<String, String> {
     let text = if cfg!(target_os = "linux") {
         run("ip", &["neigh"]).unwrap_or_default()
     } else {

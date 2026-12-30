@@ -607,6 +607,7 @@ fn privileged_path(path: &str) -> bool {
             | "/isolate"
             | "/discover"
             | "/identify"
+            | "/identify/status"
             | "/fingerprint"
             | "/chat/push"
             | "/chat/log"
@@ -842,6 +843,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Post, "/isolate") => isolate_ep(&url),
         (Method::Post, "/discover") => discover_ep(&mut req),
         (Method::Post, "/identify") => identify_ep(&mut req),
+        (Method::Get, "/identify/status") => identify_status_ep(&url),
         (Method::Post, "/fingerprint") => fingerprint_ep(&mut req),
         (Method::Post, "/sas") => sas_ep(),
         (Method::Get, "/camera") => camera_ep(&url, cfg),
@@ -1560,8 +1562,37 @@ fn identify_ep(req: &mut Request) -> Resp {
         .and_then(|x| x.as_array())
         .map(|a| a.iter().filter_map(|p| p.as_u64().map(|n| n as u16)).collect())
         .unwrap_or_default();
+    let asks = crate::netscan::is_local_ipv4(ip) && mode_asks(&v, class);
+    let mut matched = false;
+    if asks {
+        let _doing = crate::doing::Doing::with(ip);
+        match crate::fingerprint::same_device(ip, &v) {
+            Ok(m) => matched = m,
+            Err(e) => return json_resp(&serde_json::json!({"ok": false, "error": e}), 200),
+        }
+    }
     let id = crate::identify::identify(ip, class, crate::netscan::Mode::of(&v, class), &ports);
+    let mut id = serde_json::to_value(id).unwrap_or_default();
+    id["mac_matched"] = matched.into();
+    // An OT device gets no more connections than its own questions need.
+    if asks && class != crate::netscan::NetClass::Ot && id["device_type"].is_null() && id["model"].is_null() {
+        let _doing = crate::doing::Doing::with(ip);
+        id["reach"] = crate::fingerprint::reach(ip).into();
+    }
     json_resp(&serde_json::json!({"ok": true, "identity": id}), 200)
+}
+
+/// Whether anything may be sent to a device on that network (identify.rs has the same rule).
+fn mode_asks(v: &serde_json::Value, class: crate::netscan::NetClass) -> bool {
+    use crate::netscan::{Mode, NetClass};
+    let mode = Mode::of(v, class);
+    mode != Mode::Passive && (class != NetClass::Ot || mode == Mode::Fingerprint)
+}
+
+/// GET /identify/status?ip= — what is being asked of that device right now; null when nothing is.
+fn identify_status_ep(url: &str) -> Resp {
+    let ip = url.split_once('?').and_then(|(_, q)| q.split('&').find_map(|kv| kv.strip_prefix("ip="))).and_then(|s| s.parse().ok());
+    json_resp(&serde_json::json!({"ok": true, "step": ip.and_then(crate::doing::at)}), 200)
 }
 
 /// What ONE host says of itself: model, firmware, weak settings (fingerprint.rs). The hub posts

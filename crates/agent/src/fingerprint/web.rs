@@ -3,6 +3,7 @@
 
 //! What devices say over HTTP: ONVIF, the makers' own information pages, and IPP for printers.
 
+use crate::doing::step;
 use std::io::Read;
 use std::net::Ipv4Addr;
 use std::sync::OnceLock;
@@ -137,9 +138,10 @@ fn xml(doc: &str, tag: &str) -> String {
     String::new()
 }
 
-pub fn probe(ip: Ipv4Addr, open: &[u16], ot: bool, l: &Logins, f: &mut Found) {
+pub fn probe(ip: Ipv4Addr, open: &[u16], ot: bool, l: &Logins, maker: &str, f: &mut Found) {
     let base = |p: u16| format!("{}://{ip}:{p}", if matches!(p, 443 | 8443) { "https" } else { "http" });
     let ports: Vec<u16> = open.iter().copied().filter(|p| matches!(p, 80 | 443 | 5000 | 8000 | 8080 | 8443)).collect();
+    step("reading its web page");
     // Port 80 first: HTTPS on old devices is often too old to talk to.
     let Some(first) = ports.iter().find_map(|p| send(&base(*p), "/", None, None).map(|r| (*p, r))) else { return };
     let (port, page) = first;
@@ -155,14 +157,21 @@ pub fn probe(ip: Ipv4Addr, open: &[u16], ot: bool, l: &Logins, f: &mut Found) {
         return;
     }
     let camera = open.contains(&554);
+    if ["linksys", "belkin"].iter().any(|m| maker.to_lowercase().contains(m)) || is(&["linksys", "/jnap"]) {
+        step("asking its model and firmware the Linksys way");
+        linksys(&b, f);
+    }
     if camera || is(&["axis"]) {
+        step("asking its model and firmware as an Axis camera");
         axis(&b, f);
     }
     if !f.complete() && (camera || is(&["hikvision", "/doc/page/login.asp", "webcomponents"])) {
+        step("asking its model and firmware as a Hikvision camera");
         hikvision(&b, l, f);
     }
     if !f.complete() && camera {
         for p in ports.iter().filter(|p| !matches!(p, 443 | 8443)) {
+            step("asking its model and firmware as a camera (ONVIF)");
             onvif(&base(*p), l, f);
             if f.complete() {
                 break;
@@ -188,6 +197,20 @@ pub fn probe(ip: Ipv4Addr, open: &[u16], ot: bool, l: &Logins, f: &mut Found) {
             let t = p.text();
             f.add("web", "HP", &xml(&t, "MakeAndModel"), &xml(&t, "Revision"));
         }
+    }
+}
+
+/// What Linksys's own app asks a router first (JNAP); it answers without a login. Only this
+/// action, which reads.
+fn linksys(base: &str, f: &mut Found) {
+    let r = client().post(&format!("{base}/JNAP/")).set("Content-Type", "application/json; charset=UTF-8").set("X-JNAP-Action", "http://linksys.com/jnap/core/GetDeviceInfo").send_bytes(b"{}");
+    let Ok(r) = r else { return };
+    let mut b = vec![];
+    let _ = r.into_reader().take(256 * 1024).read_to_end(&mut b);
+    let v: serde_json::Value = serde_json::from_slice(&b).unwrap_or_default();
+    if v["result"] == "OK" {
+        let of = |k: &str| v["output"][k].as_str().unwrap_or("");
+        f.add("jnap", Some(of("manufacturer")).filter(|m| !m.is_empty()).unwrap_or("Linksys"), of("modelNumber"), of("firmwareVersion"));
     }
 }
 
@@ -369,6 +392,9 @@ pub mod tests {
     }
     pub fn try_hikvision(base: &str, l: &Logins, f: &mut Found) {
         hikvision(base, l, f)
+    }
+    pub fn try_linksys(base: &str, f: &mut Found) {
+        linksys(base, f)
     }
     pub fn try_axis(base: &str, f: &mut Found) {
         axis(base, f)

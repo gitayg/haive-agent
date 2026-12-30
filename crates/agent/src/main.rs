@@ -29,6 +29,7 @@ mod lanpass;
 mod isolate;
 mod netscan;
 mod identify;
+mod doing;
 mod fingerprint;
 mod snmp;
 mod logfile;

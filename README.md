@@ -626,6 +626,10 @@ identification (SZL), Modbus 43/14 and EtherNet/IP ListIdentity. It guesses no p
 `public`; logins the hub passes are tried once each, and web passwords only against a digest challenge. The FIPS
 build has no MD5, so it answers no MD5 digest challenge. Tested against simulated devices, not yet against real ones.
 
+From 3.62.0: `GET /identify/status?ip=` says what is being asked of that address right now. With the `mac` the hub means,
+`/identify` and `/fingerprint` refuse when another device has the address on this network. A Linksys router gives its model
+and firmware without a login (JNAP `GetDeviceInfo`), a cable modem in its SNMP description (DOCSIS).
+
 SNMPv3 (3.60.0, `snmp.rs`, `crates/crypto/src/usm.rs`): a user with MD5, SHA-1 or SHA-2 authentication, and no
 encryption, AES-128 or AES-256 (both ways makers lengthen a short key for it). DES is not supported, nor MD5 and SHA-1 in
 the FIPS build. An answer counts only if it is signed with the user's key, and encrypted if the login is. When a device

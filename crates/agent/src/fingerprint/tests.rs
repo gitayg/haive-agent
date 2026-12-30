@@ -251,3 +251,33 @@ fn what_a_switch_knows_is_connected() {
     let (mut s, _) = Snmp::open(ME, fake("ro", vec![(SYS_DESCR.to_vec(), "a printer")]), "ro").unwrap();
     assert!(switch::read(&mut s, false).is_none());
 }
+
+#[test]
+fn a_linksys_router_says_its_model_and_firmware_without_a_login() {
+    let base = web(|r| match r {
+        r if r.starts_with("POST /JNAP/") && r.ends_with("{}") => (200, "", r#"{"result":"OK","output":{"manufacturer":"Linksys","modelNumber":"WHW03","hardwareVersion":"1","serialNumber":"x","firmwareVersion":"1.1.13.202617"}}"#.into()),
+        _ => (404, "", String::new()),
+    });
+    let mut f = Found::default();
+    web::tests::try_linksys(&base, &mut f);
+    assert_eq!((f.maker.as_str(), f.model.as_str(), f.firmware.as_str()), ("Linksys", "WHW03", "1.1.13.202617"));
+    let base = web(|_| (200, "", r#"{"result":"_ErrorUnauthorized"}"#.into()));
+    let mut f = Found::default();
+    web::tests::try_linksys(&base, &mut f);
+    assert!(f.maker.is_empty() && f.sources.is_empty());
+}
+
+#[test]
+fn a_cable_modem_by_the_docsis_description() {
+    let f = snmp_of("Sagemcom Wireless Gateway <<HW_REV: V1.0; VENDOR: SAGEMCOM; BOOTR: 2.4.0; SW_REV: 3.428.0; MODEL: F@ST3686>>", "1.3.6.1.4.1.4413.2.1.6", vec![], "public");
+    assert_eq!((f.maker.as_str(), f.model.as_str(), f.firmware.as_str()), ("SAGEMCOM", "F@ST3686", "3.428.0"));
+}
+
+#[test]
+fn another_device_with_the_address_is_not_asked() {
+    // Nothing known of the address, or no hardware address given: go on.
+    assert_eq!(same_device(ME, &json!({"mac": "02:00:00:00:00:01"})), Ok(false));
+    assert_eq!(same_device(ME, &json!({})), Ok(false));
+    // This machine refuses or takes a connection: it is there.
+    assert_eq!(reach(ME), "answers");
+}
