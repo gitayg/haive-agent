@@ -112,12 +112,12 @@ pub fn capture_once() -> Result<Vec<u8>, String> {
     match capture_via_helper() {
         Ok(jpeg) => return Ok(jpeg),
         Err(reason) if reason == crate::capture::NO_DISPLAY => return Err(reason),
+        // A locked desktop only that helper can show: with why it did not, instead of
+        // spawning a one-shot that can only fail.
+        Err(reason) if workstation_locked() => {
+            return Err(if reason == crate::capture::LOCKED { reason } else { format!("{} The sign-in screen's own helper failed: {reason}", crate::capture::LOCKED) });
+        }
         Err(_) => {}
-    }
-    // A locked desktop has nothing to capture — say so plainly instead of
-    // spawning a helper that can only fail.
-    if workstation_locked() {
-        return Err(crate::capture::LOCKED.into());
     }
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let dir = public_dir();

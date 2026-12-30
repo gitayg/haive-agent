@@ -15,7 +15,7 @@ path = "src/main.rs"
 # answers that this build has none.
 [features]
 default = ["screen"]
-screen = ["dep:xcap", "dep:pipewire"]
+screen = ["dep:xcap", "dep:pipewire", "dep:ksni"]
 # The FIPS build (docs/FIPS-MODE.md): every cryptographic call through the AWS-LC FIPS module
 # (it-ai-crypto), and the self-signed certificate through rcgen's aws-lc-rs backend, not ring.
 fips = ["it-ai-p2p/fips", "it-ai-crypto/fips", "it-ai-cap/fips", "it-ai-hc1/fips", "it-ai-gov/fips", "rcgen/aws_lc_rs", "rcgen/fips"]
@@ -77,6 +77,10 @@ cpal = "0.15"
 # Property lists (startup items and app versions in devcheck.rs), XML and binary.
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = { version = "1.8", default-features = false }
+# The assistant's menu bar icon and its window (assist/mac.rs), the same crates as tray.rs on Windows.
+tray-icon = "0.19"
+tao = "0.37.3"
+wry = "0.45"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
@@ -86,9 +90,9 @@ winreg = "0.52"
 # datetimes are parsed as plain strings; no probe deserializes into chrono).
 # Pulls the compile-time `windows` bindings crate transitively.
 wmi = { version = "0.14", default-features = false }
-# Tray icon + embedded chat window (Phase 2). Windows-only for now — the Linux
-# webview (webkit2gtk) would drag a heavy system lib into the zigbuild, and macOS
-# can follow. Best-effort: if the GUI can't init (Session 0 service, no desktop),
+# Tray icon + embedded chat window (Phase 2). Linux has no webview here (webkit2gtk would
+# drag a heavy system lib into the zigbuild): assist/linux.rs opens the page in the browser.
+# Best-effort: if the GUI can't init (Session 0 service, no desktop),
 # the tray thread just exits and the agent keeps running headless.
 tray-icon = "0.19"
 tao = "0.37.3"
@@ -152,6 +156,8 @@ windows = { version = "0.59", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5.19.1"
 pipewire = { version = "0.9", optional = true }
+# The assistant's tray icon (assist/linux.rs): StatusNotifierItem over D-Bus, no GTK. 0.3 is the line on zbus 5, as above.
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"], optional = true }
 # VPN exit (vpn.rs): Cloudflare's userspace WireGuard (BSD-3-Clause), used when
 # the kernel has no WireGuard module (Jetson/Tegra, some WSL2 and container
 # kernels). `device` is the TUN + UDP + UAPI layer; it needs only /dev/net/tun.

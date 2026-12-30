@@ -58,6 +58,8 @@ mod vpn;
 mod xfer;
 #[cfg(windows)]
 mod tray;
+#[cfg(any(target_os = "macos", all(target_os = "linux", feature = "screen")))]
+mod assist;
 mod schedule;
 mod screen;
 mod screenguard;
@@ -581,6 +583,11 @@ pub(crate) fn agent_main() {
     if std::env::args().nth(1).as_deref() == Some("ssh") {
         std::process::exit(sshcli::run(&std::env::args().skip(2).collect::<Vec<_>>()));
     }
+    // The icon for the person at the computer, and the app menu's entry for it.
+    #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "screen")))]
+    if let Some(code) = assist::main(std::env::args().nth(1).as_deref()) {
+        std::process::exit(code);
+    }
     // Root's half of `elevate`; its arguments are the agent's own after the first two.
     let mut raw = std::env::args().skip(1);
     if raw.next().as_deref() == Some("--root-setup") {
@@ -939,10 +946,14 @@ pub(crate) fn agent_main() {
         direct_token,
     });
     schedule::run_scheduler();
-    // Windows-only tray icon + embedded chat window. Spawns its own thread and
-    // waits for the loopback server (below) to bind; a no-desktop session just
-    // ends that thread. Headless/other platforms: no-op.
+    // Tray icon + chat window. Waits for the loopback server (below) to bind; without a
+    // desktop there is none. macOS and Linux run it as a process of its own (assist.rs), and
+    // only an enrolled agent has the hub that answers it.
     #[cfg(windows)]
     tray::spawn();
+    #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "screen")))]
+    if http::ai_ready() {
+        assist::spawn();
+    }
     http::serve(cfg, tx);
 }

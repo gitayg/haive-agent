@@ -71,6 +71,8 @@ jobs:
           key: ${{ matrix.os }}
 
       - name: Linux capture/input build deps
+        # Half a minute when all is well; a hung mirror once held v3.60.0 for an hour.
+        timeout-minutes: 10
         if: startsWith(matrix.os, 'ubuntu')
         run: >
           sudo apt-get update && sudo apt-get install -y

@@ -1206,6 +1206,23 @@ A Mac's `packages` are now its applications with their versions as well as Homeb
 
 Agents read it with `system_report`, kind `devtools` (hub 3.72.0).
 
+## The assistant for the person at the computer (macOS and Linux: 3.61.0)
+
+An icon in the tray (Windows), the menu bar (macOS) or the panel (Linux) with **Ask AI…**, which looks into a problem and
+offers a fix to apply, and **Request Admin…**. It needs an enrolled agent: the hub answers.
+
+- macOS and Linux run it as a second process of the agent, in the session of the person signed in at the screen and as
+  that person, also when the agent is a root service. It follows who is signed in, comes back when it ends, and ends with
+  the agent (`crates/agent/src/assist.rs`).
+- macOS shows the pages in a window of its own. Linux opens them in a browser: an app window with Chrome, Chromium, Edge or
+  Brave, otherwise the default browser.
+- Linux desktops that show no such icons (GNOME without the AppIndicator extension) have it in the app menu, as
+  **IT Assistant**. The headless build has no icon.
+- The pages act only with a key that is new at each start and that only the icon gives out, so neither a website nor
+  another account on the computer can use them through the loopback port. After an agent restart, open the window again.
+- There is no Quit on macOS and Linux: the icon belongs to an agent that IT manages.
+- Not there: Windows with the agent as a service (below), and Remote Desktop or SSH sessions.
+
 ## Windows service (3.50.0)
 
 On Windows `--install` made a scheduled task that ran at sign-in, so a restarted computer stayed offline until

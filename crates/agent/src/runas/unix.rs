@@ -101,6 +101,24 @@ fn account(make: bool) -> Result<(Account, bool), String> {
     Ok((a, true))
 }
 
+#[cfg(any(target_os = "macos", all(target_os = "linux", feature = "screen")))]
+/// The person at the screen, for the assistant's icon (assist.rs): never root's own desktop, and
+/// for an agent that is not root, only its own account's.
+pub(crate) fn at_the_desktop() -> Option<crate::assist::Person> {
+    let me = unsafe { libc::geteuid() };
+    #[cfg(target_os = "linux")]
+    if me != 0 && ["WAYLAND_DISPLAY", "DISPLAY"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty())) {
+        return by_uid(me).map(|a| person(a, false));
+    }
+    let uid = signed_in().filter(|u| me == 0 || *u == me)?;
+    by_uid(uid).filter(|a| a.uid != 0).map(|a| person(a, me == 0))
+}
+
+#[cfg(any(target_os = "macos", all(target_os = "linux", feature = "screen")))]
+fn person(a: Account, change: bool) -> crate::assist::Person {
+    crate::assist::Person { name: a.name, uid: a.uid, gid: a.gid, home: a.home, change }
+}
+
 pub(super) fn who() -> Result<String, String> {
     account(false).map(|(a, _)| a.name)
 }

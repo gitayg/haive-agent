@@ -24,6 +24,12 @@
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<!-- The assistant's window shows the agent's own page on 127.0.0.1. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Your IT administrator can view this Mac's camera when you allow it.</string>
 	<key>NSMicrophoneUsageDescription</key>

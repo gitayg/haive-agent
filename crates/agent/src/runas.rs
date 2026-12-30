@@ -46,6 +46,9 @@ pub(crate) fn report() -> Value {
     }
 }
 
+#[cfg(any(target_os = "macos", all(target_os = "linux", feature = "screen")))]
+pub(crate) use unix::at_the_desktop;
+
 /// Start `cmd` with its output in `out` and `err`. Returns it and the account it runs as.
 pub(crate) fn spawn(cmd: &str, cwd: Option<&str>, out: File, err: File) -> Result<(Proc, String), String> {
     os::spawn(cmd, cwd, out, err)

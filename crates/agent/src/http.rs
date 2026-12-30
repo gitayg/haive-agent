@@ -34,6 +34,38 @@ pub fn loopback_port() -> u16 {
 // the hub's relay AI endpoint on the user's behalf — the tray chat posts here.
 static AI_CRED: std::sync::OnceLock<std::sync::Arc<crate::relaycred::RelayCred>> = std::sync::OnceLock::new();
 
+/// Whether this agent has a hub to answer the assistant.
+#[cfg(any(target_os = "macos", all(target_os = "linux", feature = "screen")))]
+pub(crate) fn ai_ready() -> bool {
+    AI_CRED.get().is_some()
+}
+
+/// What the assistant's pages send with every call, new at each start (3.61.0). The loopback
+/// port is open to every account on the computer and to any website in a browser; only the
+/// tray, which runs as the person at the screen, gives this out.
+fn page_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    // No random bytes: empty, and `page_ok` then refuses everyone.
+    KEY.get_or_init(|| it_ai_crypto::random_bytes::<16>().map(|b| b.iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default())
+}
+
+/// The address of one of the assistant's pages. The key is in the part after `#`, which is
+/// not sent anywhere; the page takes it out of the address bar.
+#[cfg_attr(all(target_os = "linux", not(feature = "screen")), allow(dead_code))]
+pub(crate) fn page_url(port: u16, page: &str) -> String {
+    format!("http://127.0.0.1:{port}{page}#k={}", page_key())
+}
+
+const PAGE_HEADER: &str = "X-ITAI-Page";
+
+fn page_ok(req: &Request, key: &str) -> bool {
+    !key.is_empty() && req.headers().iter().any(|h| h.field.equiv(PAGE_HEADER) && ct_eq(h.value.as_str(), key))
+}
+
+fn page_refused() -> Resp {
+    json_resp(&serde_json::json!({"ok": false, "error": "This page was not opened from the IT-AI icon, or the agent has restarted since. Close it and open it again from the icon."}), 403)
+}
+
 /// The hub's capability public keys (ed25519, and ML-DSA-65 from hub 3.43.0) and
 /// this agent's own relay id, set once at startup (relay mode only) from `main`. A
 /// LAN-direct request must carry a capability one of these keys signed, naming this id.
@@ -285,13 +317,14 @@ footer{display:flex;gap:8px;padding:12px 18px;border-top:1px solid #1c2130}
 <div id="log"><div class="msg bot">Hi &mdash; tell me what's wrong with this computer and I'll take a look. I inspect it first, and if I find a fix I'll offer you a button to apply it &mdash; nothing changes until you approve. For example: &quot;my wifi keeps dropping&quot; or &quot;why is it so slow?&quot;</div></div>
 <footer><input id="in" placeholder="Describe the problem&hellip;" autofocus><button id="send">Send</button></footer>
 <script>
+var K=(location.hash.match(/k=([0-9a-f]+)/)||[])[1]||sessionStorage.getItem('k')||'';if(K){sessionStorage.setItem('k',K);history.replaceState(null,'',location.pathname);}
 var HIST=[],BUSY=false;
 var log=document.getElementById('log'),inp=document.getElementById('in'),send=document.getElementById('send');
 function esc(t){return (t+'').replace(/[&<>]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
 function md(t){return esc(t).replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');}
 function add(cls,html){var d=document.createElement('div');d.className='msg '+cls;d.innerHTML=html;log.appendChild(d);log.scrollTop=log.scrollHeight;return d;}
 function go(){if(BUSY)return;var m=inp.value.trim();if(!m)return;inp.value='';add('user',esc(m));BUSY=true;send.disabled=true;var t=add('bot think','investigating&hellip;');
-fetch('/ai/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:m,history:HIST})}).then(function(r){return r.json();}).then(function(j){t.remove();BUSY=false;send.disabled=false;inp.focus();
+fetch('/ai/chat',{method:'POST',headers:{'Content-Type':'application/json','X-ITAI-Page':K},body:JSON.stringify({message:m,history:HIST})}).then(function(r){return r.json();}).then(function(j){t.remove();BUSY=false;send.disabled=false;inp.focus();
 if(!j.ok){add('bot err','&#9888; '+esc(j.error||'failed'));return;}
 if(j.steps&&j.steps.length){var s=document.createElement('div');s.className='steps';s.innerHTML=j.steps.map(function(x){return '<span class="step'+(x.ok?'':' bad')+'" title="'+esc(x.arg||'')+'">'+esc(x.tool==='system_report'?('report: '+(x.arg||'')):('$ '+(x.arg||x.tool)))+'</span>';}).join('');log.appendChild(s);}
 add('bot',md(j.reply||'(no answer)'));if(j.proposals&&j.proposals.length){j.proposals.forEach(proposal);}HIST=j.history||HIST;log.scrollTop=log.scrollHeight;
@@ -303,7 +336,7 @@ var x=document.createElement('div');x.className='fx-x';x.textContent=p.explanati
 var row=document.createElement('div');row.className='fx-row';var ap=document.createElement('button');ap.className='fx-ap';ap.textContent=imp?'Apply (needs admin)':'Apply';var sk=document.createElement('button');sk.className='fx-sk';sk.textContent='Skip';var armed=false;
 ap.onclick=function(){if(imp&&!armed){armed=true;ap.textContent='Confirm — changes system settings';ap.className='fx-ap fx-warn';return;}apply(p,ap,sk,row);};
 sk.onclick=function(){row.innerHTML='<span class="fx-sk-d">Skipped</span>';};row.appendChild(ap);row.appendChild(sk);card.appendChild(row);log.scrollTop=log.scrollHeight;}
-function apply(p,ap,sk,row){ap.disabled=true;sk.disabled=true;ap.textContent='Applying…';fetch('/ai/apply',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:p.kind,arg:p.arg||''})}).then(function(r){return r.json();}).then(function(j){var res=document.createElement('div');if(!j.ok){res.className='fx-res bad';res.textContent='⚠ '+(j.error||'failed');}else{res.className='fx-res ok';res.innerHTML='✓ Applied'+(j.output&&j.output.trim()?('<pre class="fx-out">'+esc(j.output)+'</pre>'):'');}row.replaceWith(res);log.scrollTop=log.scrollHeight;}).catch(function(e){ap.disabled=false;sk.disabled=false;ap.textContent='Apply';add('bot err','apply error: '+esc(''+e));});}
+function apply(p,ap,sk,row){ap.disabled=true;sk.disabled=true;ap.textContent='Applying…';fetch('/ai/apply',{method:'POST',headers:{'Content-Type':'application/json','X-ITAI-Page':K},body:JSON.stringify({kind:p.kind,arg:p.arg||''})}).then(function(r){return r.json();}).then(function(j){var res=document.createElement('div');if(!j.ok){res.className='fx-res bad';res.textContent='⚠ '+(j.error||'failed');}else{res.className='fx-res ok';res.innerHTML='✓ Applied'+(j.output&&j.output.trim()?('<pre class="fx-out">'+esc(j.output)+'</pre>'):'');}row.replaceWith(res);log.scrollTop=log.scrollHeight;}).catch(function(e){ap.disabled=false;sk.disabled=false;ap.textContent='Apply';add('bot err','apply error: '+esc(''+e));});}
 send.onclick=go;inp.addEventListener('keydown',function(e){if(e.key==='Enter')go();});
 </script></body></html>"#;
 
@@ -345,12 +378,13 @@ textarea{min-height:96px;resize:vertical;line-height:1.5}
 <div id="note" class="note"></div>
 </div>
 <script>
+var K=(location.hash.match(/k=([0-9a-f]+)/)||[])[1]||sessionStorage.getItem('k')||'';if(K){sessionStorage.setItem('k',K);history.replaceState(null,'',location.pathname);}
 var wrap=document.getElementById('wrap'),send=document.getElementById('send'),mins=document.getElementById('mins'),reason=document.getElementById('reason'),note=document.getElementById('note');
 function esc(t){return (t+'').replace(/[&<>]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
 send.onclick=function(){
 note.className='note';note.textContent='';
 send.disabled=true;send.textContent='Sending…';
-fetch('/request-admin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({minutes:parseInt(mins.value,10),reason:reason.value})}).then(function(r){return r.json();}).then(function(j){
+fetch('/request-admin',{method:'POST',headers:{'Content-Type':'application/json','X-ITAI-Page':K},body:JSON.stringify({minutes:parseInt(mins.value,10),reason:reason.value})}).then(function(r){return r.json();}).then(function(j){
 if(j&&j.ok){wrap.innerHTML='<h1>&#128272; Request Admin Rights</h1><div class="done">&#10003; Request sent &mdash; waiting for an administrator to approve.<span class="sub">You can close this window.</span></div>';return;}
 send.disabled=false;send.textContent='Send request';
 note.className='note err';note.textContent='⚠ '+esc((j&&j.error)||'Request failed. Please try again.');
@@ -796,6 +830,7 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
             }
         }
         (Method::Get, "/request-admin") => Response::from_string(REQUEST_ADMIN_PAGE).with_header(hdr("Content-Type", "text/html")),
+        (Method::Post, "/request-admin" | "/ai/chat" | "/ai/apply") if !page_ok(&req, page_key()) => page_refused(),
         (Method::Post, "/request-admin") => request_admin_forward(&mut req),
         (Method::Post, "/ai/chat") => ai_chat_forward(&mut req),
         (Method::Post, "/ai/apply") => ai_apply_forward(&mut req),

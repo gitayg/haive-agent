@@ -51,8 +51,8 @@ fn icon() -> Option<Icon> {
 }
 
 fn run(port: u16) {
-    let chat_url = format!("http://127.0.0.1:{port}/chat");
-    let admin_url = format!("http://127.0.0.1:{port}/request-admin");
+    let chat_url = crate::http::page_url(port, "/chat");
+    let admin_url = crate::http::page_url(port, "/request-admin");
 
     let menu = Menu::new();
     let open_item = MenuItem::new("Ask AI…", true, None);
