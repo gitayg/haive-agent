@@ -621,10 +621,21 @@ The hub can ask an agent to map a network (`POST /discover`) and to identify one
 `POST /fingerprint`). Both are for the privileged path only, and the networks and the mode come from the hub's admin:
 `passive` sends nothing, `map` opens connections to a few ports, `fingerprint` also asks each device for its model and
 firmware. An unknown mode counts as passive, and of two entries that cover an address the more careful one counts.
-`fingerprint.rs` only reads: SNMP v1/v2c GET and GETNEXT, IPP, ONVIF and device information pages, Siemens S7
+`fingerprint.rs` only reads: SNMP v1, v2c and v3 (GET, GETNEXT, GETBULK), IPP, ONVIF and device information pages, Siemens S7
 identification (SZL), Modbus 43/14 and EtherNet/IP ListIdentity. It guesses no password beyond the SNMP community
 `public`; logins the hub passes are tried once each, and web passwords only against a digest challenge. The FIPS
 build has no MD5, so it answers no MD5 digest challenge. Tested against simulated devices, not yet against real ones.
+
+SNMPv3 (3.60.0, `snmp.rs`, `crates/crypto/src/usm.rs`): a user with MD5, SHA-1 or SHA-2 authentication, and no
+encryption, AES-128 or AES-256 (both ways makers lengthen a short key for it). DES is not supported, nor MD5 and SHA-1 in
+the FIPS build. An answer counts only if it is signed with the user's key, and encrypted if the login is. When a device
+refuses, `problems` in the answer says why. Tested against net-snmp 5.9.4 with every combination.
+
+A device that answers SNMP is also asked what is connected to it (3.60.0, `fingerprint/switch.rs`): LLDP and CDP
+neighbors, with model and firmware where they say so, the port each hardware address is behind (on Cisco also per
+VLAN), and the ARP table. At most 2,000 entries a table and about 25 seconds a device. Nothing is sent to the devices in
+those tables, and the hub keeps only what is in the networks its admin named. LLDP was tested against lldpd; CDP and the
+port tables only against simulated switches.
 
 ## Approvals, tiers and dry runs
 

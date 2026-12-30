@@ -24,6 +24,7 @@ pub use mldsa::PUBLIC_KEY_LEN as MLDSA65_PUBLIC_LEN;
 pub mod browserbox;
 pub mod pq;
 pub mod tls;
+pub mod usm;
 
 #[cfg(feature = "fips")]
 use awslc as imp;

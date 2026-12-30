@@ -52,7 +52,7 @@ fn snmp_of(descr: &'static str, object: &'static str, more: Vec<(Vec<u32>, &'sta
     mib.extend(more);
     let port = fake(community, mib);
     let mut f = Found::default();
-    snmp(ME, port, &Logins { communities: vec!["ro".into()], web: vec![] }, &mut f);
+    snmp(ME, port, &Logins { communities: vec!["ro".into()], ..Default::default() }, &mut f);
     f
 }
 
@@ -108,7 +108,7 @@ fn snmp_as_each_maker_writes_it() {
 
 #[test]
 fn cameras_with_and_without_a_login() {
-    let l = Logins { communities: vec![], web: vec![("viewer".into(), "s3cret".into())] };
+    let l = Logins { web: vec![("viewer".into(), "s3cret".into())], ..Default::default() };
     let mut f = Found::default();
     web::tests::try_axis(&web(|_| (200, "", r#"{"data":{"propertyList":{"Brand":"AXIS","ProdNbr":"P3225-LV","Version":"9.80.3.1"}}}"#.into())), &mut f);
     assert_eq!((f.model.as_str(), f.firmware.as_str()), ("AXIS P3225-LV", "9.80.3.1"));
@@ -196,4 +196,58 @@ fn only_where_the_admin_said_so() {
     assert!(r(json!({"ip": "10.0.0.1", "class": "ot", "mode": "map"})).contains("mode"));
     assert!(r(json!({"ip": "203.0.113.9", "class": "it", "mode": "fingerprint"})).contains("subnets"));
     assert!(r(json!({"ip": "host.example", "mode": "fingerprint"})).contains("IPv4"));
+}
+
+/// Against a real SNMP daemon: `SNMP_LIVE=<ip>:<port>`, `SNMP_LOGINS=<the logins of a request>`.
+#[test]
+#[ignore = "needs a device"]
+fn a_real_device() {
+    let at: std::net::SocketAddrV4 = std::env::var("SNMP_LIVE").unwrap().parse().unwrap();
+    for x in serde_json::from_str::<Vec<Value>>(&std::env::var("SNMP_LOGINS").unwrap()).unwrap() {
+        let (l, unknown) = logins(&json!({"logins": [x]}));
+        let mut f = Found::default();
+        let s = snmp(*at.ip(), at.port(), &l, &mut f);
+        println!("{x} unknown={unknown} answered={} {:?} {:?}", s.is_some(), f.os, f.problems);
+        if std::env::var("SNMP_SWITCH").is_ok() {
+            println!("{}", s.and_then(|mut s| switch::read(&mut s, false)).map_or("nothing".into(), |v| format!("{v:#}")));
+        }
+    }
+}
+
+/// The tables of a Cisco switch: a phone it knows by CDP, a camera by LLDP, a computer behind a port,
+/// and what only its ARP table has.
+#[test]
+fn what_a_switch_knows_is_connected() {
+    let o = |base: &[u32], more: &[u32]| [base, more].concat();
+    let (names, addresses, arp) = ([1, 3, 6, 1, 2, 1, 31, 1, 1, 1, 1], [1, 3, 6, 1, 2, 1, 2, 2, 1, 6], [1, 3, 6, 1, 2, 1, 4, 22, 1, 2]);
+    let (bridge, fdb) = ([1, 3, 6, 1, 2, 1, 17, 1, 4, 1, 2], [1, 3, 6, 1, 2, 1, 17, 4, 3, 1, 2]);
+    let (lldp, cdp) = ([1, 0, 8802, 1, 1, 2, 1], [1, 3, 6, 1, 4, 1, 9, 9, 23, 1, 2, 1, 1]);
+    let camera = |c: u32| o(&lldp, &[4, 1, 1, c, 900, 2, 1]);
+    let inventory = |c: u32| o(&lldp, &[5, 4795, 1, 3, 3, 1, c, 900, 2, 1]);
+    let port = fake("ro", vec![
+        (SYS_DESCR.to_vec(), "a switch"),
+        (o(&names, &[10101]), "Gi1/0/1"), (o(&names, &[10102]), "Gi1/0/2"),
+        (o(&addresses, &[10101]), "hex:001122334455"),
+        (o(&bridge, &[1]), "int:10101"), (o(&bridge, &[2]), "int:10102"),
+        (o(&fdb, &[0xac, 0xcc, 0x8e, 1, 2, 3]), "int:2"), (o(&fdb, &[0, 0x1b, 0x63, 1, 2, 3]), "int:1"), (o(&fdb, &[0, 0x1b, 0x63, 1, 2, 4]), "int:1"),
+        // Itself, and one it does not know the port of.
+        (o(&fdb, &[0, 0x11, 0x22, 0x33, 0x44, 0x55]), "int:1"), (o(&fdb, &[0, 0x1b, 0x63, 9, 9, 9]), "int:0"),
+        (o(&lldp, &[3, 7, 1, 3, 2]), "Gi1/0/2"),
+        (camera(4), "int:4"), (camera(5), "hex:accc8e010203"), (camera(6), "int:3"), (camera(7), "hex:accc8e010203"), (camera(9), "axis-lobby"), (camera(10), "Linux"),
+        (o(&lldp, &[4, 2, 1, 3, 900, 2, 1, 1, 4, 10, 1, 0, 7]), "int:2"),
+        (inventory(3), "9.80.3.1"), (inventory(5), "Axis"), (inventory(6), "P3225-LV"),
+        (o(&cdp, &[4, 10101, 1]), "hex:0a010008"), (o(&cdp, &[5, 10101, 1]), "sip88xx.12-8-1"), (o(&cdp, &[6, 10101, 1]), "SEP001B63010203"), (o(&cdp, &[8, 10101, 1]), "Cisco IP Phone 8841"),
+        (o(&arp, &[1, 10, 1, 0, 8]), "hex:001b63010203"), (o(&arp, &[1, 10, 9, 0, 4]), "hex:001c06aabbcc"), (o(&arp, &[1, 10, 9, 0, 255]), "hex:ffffffffffff"),
+    ]);
+    let (mut s, _) = Snmp::open(ME, port, "ro").unwrap();
+    let v = switch::read(&mut s, true).unwrap();
+    let near = |i: usize| ["by", "port", "mac", "ip", "name", "maker", "model", "firmware"].map(|k| v["near"][i][k].as_str().unwrap().to_string());
+    assert_eq!(near(0), ["lldp", "Gi1/0/2", "ac:cc:8e:01:02:03", "10.1.0.7", "axis-lobby", "Axis", "P3225-LV", "9.80.3.1"]);
+    assert_eq!(near(1), ["cdp", "Gi1/0/1", "", "10.1.0.8", "SEP001B63010203", "Cisco", "IP Phone 8841", "sip88xx.12-8-1"]);
+    assert_eq!(v["ports"], json!([{"mac": "00:1b:63:01:02:03", "port": "Gi1/0/1", "n": 2}, {"mac": "00:1b:63:01:02:04", "port": "Gi1/0/1", "n": 2}, {"mac": "ac:cc:8e:01:02:03", "port": "Gi1/0/2", "n": 1}]));
+    assert_eq!(v["arp"], json!([{"ip": "10.1.0.8", "mac": "00:1b:63:01:02:03", "local": false}, {"ip": "10.9.0.4", "mac": "00:1c:06:aa:bb:cc", "local": false}]));
+    assert_eq!(v["cut"], false);
+
+    let (mut s, _) = Snmp::open(ME, fake("ro", vec![(SYS_DESCR.to_vec(), "a printer")]), "ro").unwrap();
+    assert!(switch::read(&mut s, false).is_none());
 }

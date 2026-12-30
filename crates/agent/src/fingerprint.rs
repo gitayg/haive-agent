@@ -4,16 +4,18 @@
 //! What one device on the network says of itself: exact model and firmware, and which of its
 //! settings are weak. Used by the hub to match it against known vulnerabilities.
 //!
-//! Only reads: SNMP GET, ONVIF GetDeviceInformation, IPP Get-Printer-Attributes, device web
+//! Only reads: SNMP, ONVIF GetDeviceInformation, IPP Get-Printer-Attributes, device web
 //! pages, and for OT the identification request each protocol has (S7 SZL, Modbus "read device
 //! identification", EtherNet/IP ListIdentity). Runs only for an address on one of this device's
-//! own subnets, on a network an admin set to `fingerprint` mode.
+//! own subnets, on a network an admin set to `fingerprint` mode. A switch or router is also asked
+//! what is connected to it (switch.rs).
 //!
 //! Logins: only the read-only ones the admin gave for that network, each tried once per device,
-//! and only as a digest, never as a readable password. No default passwords are tried; `public`,
+//! and only as a digest, never as a readable password (an SNMP v1/v2c community is one, by design). No default passwords are tried; `public`,
 //! the community SNMP ships with, is asked because answering to it is the finding.
 
 mod ot;
+mod switch;
 mod web;
 
 use std::io::{Read, Write};
@@ -23,7 +25,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::netscan::{Mode, NetClass};
-use crate::snmp::Snmp;
+use crate::snmp::{self, Snmp};
+use it_ai_crypto::usm::{Auth, Priv};
 
 const CONNECT: Duration = Duration::from_millis(500);
 const READ: Duration = Duration::from_millis(1500);
@@ -40,6 +43,9 @@ pub struct Found {
     pub name: String,
     pub sources: Vec<&'static str>,
     pub weak: Vec<(&'static str, &'static str, String)>,
+    /// Why a login the admin gave was not accepted.
+    pub problems: Vec<String>,
+    pub switch: Option<Value>,
 }
 
 impl Found {
@@ -75,7 +81,34 @@ fn tidy(s: &str) -> String {
 #[derive(Default, Clone)]
 pub struct Logins {
     pub communities: Vec<String>,
+    pub v3: Vec<snmp::Login>,
     pub web: Vec<(String, String)>,
+}
+
+/// Those of a request, and whether one of them is of a kind this build does not have.
+fn logins(v: &Value) -> (Logins, bool) {
+    let (mut l, mut unknown) = (Logins::default(), false);
+    for x in v["logins"].as_array().into_iter().flatten().take(6) {
+        let s = |k: &str| x[k].as_str().unwrap_or("").to_string();
+        match x["kind"].as_str() {
+            Some("snmp") if !s("community").is_empty() => l.communities.push(s("community")),
+            Some("snmp3") if !s("user").is_empty() => {
+                let privacy = match x["priv"].as_str().unwrap_or("") {
+                    "" | "none" => Some(None),
+                    "aes128" => Some(Some((Priv::Aes128, s("priv_pass")))),
+                    "aes256" => Some(Some((Priv::Aes256, s("priv_pass")))),
+                    _ => None,
+                };
+                match (Auth::parse(x["auth"].as_str().unwrap_or("")), privacy) {
+                    (Some(auth), Some(privacy)) => l.v3.push(snmp::Login { user: s("user"), auth, auth_pass: s("auth_pass"), privacy }),
+                    _ => unknown = true,
+                }
+            }
+            Some("web") if !s("user").is_empty() => l.web.push((s("user"), s("password"))),
+            _ => {}
+        }
+    }
+    (l, unknown)
 }
 
 pub fn run(v: &Value) -> Result<Value, String> {
@@ -87,19 +120,14 @@ pub fn run(v: &Value) -> Result<Value, String> {
     if !crate::netscan::is_local_ipv4(ip) {
         return Err("that address is not on one of this device's own subnets".into());
     }
-    let mut l = Logins::default();
-    for x in v["logins"].as_array().into_iter().flatten().take(6) {
-        let s = |k: &str| x[k].as_str().unwrap_or("").to_string();
-        match x["kind"].as_str() {
-            Some("snmp") if !s("community").is_empty() => l.communities.push(s("community")),
-            Some("web") if !s("user").is_empty() => l.web.push((s("user"), s("password"))),
-            _ => {}
-        }
+    let (l, unknown) = logins(v);
+    let mut f = probe(ip, class, &l);
+    if unknown {
+        f.problems.push("SNMPv3: this agent does not have the login's method (a FIPS build has no MD5 or SHA-1)".into());
     }
-    let f = probe(ip, class, &l);
     let weak: Vec<Value> = f.weak.iter().map(|(id, sev, text)| json!({"id": id, "severity": sev, "text": text})).collect();
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    Ok(json!({"ip": ip.to_string(), "maker": f.maker, "model": f.model, "firmware": f.firmware, "os": f.os, "name": f.name, "sources": f.sources, "weak": weak, "at": at}))
+    Ok(json!({"ip": ip.to_string(), "maker": f.maker, "model": f.model, "firmware": f.firmware, "os": f.os, "name": f.name, "sources": f.sources, "weak": weak, "problems": f.problems, "switch": f.switch, "at": at}))
 }
 
 fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins) -> Found {
@@ -123,7 +151,7 @@ fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins) -> Found {
     if has(44818) {
         ot::enip(ip, 44818, &mut f);
     }
-    snmp(ip, 161, l, &mut f);
+    let device = snmp(ip, 161, l, &mut f);
     web::probe(ip, &open, ot, l, &mut f);
     if has(631) && !f.complete() {
         web::ipp(ip, 631, &mut f);
@@ -161,6 +189,7 @@ fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins) -> Found {
             }
         }
     }
+    f.switch = device.and_then(|mut s| switch::read(&mut s, f.maker == "Cisco"));
     f
 }
 
@@ -255,12 +284,21 @@ fn entity(s: &mut Snmp, col: u32) -> Option<String> {
 
 const ENTITY: [u32; 11] = [1, 3, 6, 1, 2, 1, 47, 1, 1, 1, 1];
 
-fn snmp(ip: Ipv4Addr, port: u16, l: &Logins, f: &mut Found) {
+fn snmp(ip: Ipv4Addr, port: u16, l: &Logins, f: &mut Found) -> Option<Snmp> {
     let public = Snmp::open(ip, port, "public");
     if public.is_some() {
         f.weak("snmp-public", "high", "SNMP answers to its default password, \"public\": anyone on the network can read its settings. Change it, or use SNMPv3.".into());
     }
-    let Some((mut s, descr)) = public.or_else(|| l.communities.iter().find_map(|c| Snmp::open(ip, port, c))) else { return };
+    let mut problems = vec![];
+    let v3 = l.v3.iter().find_map(|x| Snmp::open_v3(ip, port, x).map_err(|e| problems.push(e)).ok());
+    let (mut s, descr) = match v3.or(public).or_else(|| l.communities.iter().find_map(|c| Snmp::open(ip, port, c))) {
+        Some(x) => x,
+        None => {
+            // "" is a device that does not speak v3: nothing is wrong with the login.
+            f.problems.extend(problems.into_iter().filter(|p| !p.is_empty()).map(|p| format!("SNMPv3: {p}")));
+            return None;
+        }
+    };
     let descr = tidy(&descr);
     f.os = descr.clone();
     f.name = s.get(&[1, 3, 6, 1, 2, 1, 1, 5, 0]).map(|n| tidy(&n)).unwrap_or_default();
@@ -271,9 +309,8 @@ fn snmp(ip: Ipv4Addr, port: u16, l: &Logins, f: &mut Found) {
         12356 => (entity(&mut s, 13), s.get(&[1, 3, 6, 1, 4, 1, 12356, 101, 4, 1, 1, 0]).or_else(|| entity(&mut s, 10)), "Fortinet"),
         14988 => (descr.strip_prefix("RouterOS ").map(String::from), s.get(&[1, 3, 6, 1, 4, 1, 14988, 1, 1, 4, 4, 0]), "MikroTik"),
         368 => {
-            // "; AXIS P3225-LV; Network Camera; 9.80.3.1; Mar 11 2021; ..."
-            let p: Vec<&str> = descr.split(';').map(str::trim).filter(|x| !x.is_empty()).collect();
-            (p.first().map(|x| x.to_string()), p.get(2).map(|x| x.to_string()), "Axis")
+            let (m, v) = axis(&descr);
+            (m, v, "Axis")
         }
         11 => {
             let hp = [1, 3, 6, 1, 4, 1, 11, 2, 3, 9, 4, 2, 1, 1, 3];
@@ -281,17 +318,12 @@ fn snmp(ip: Ipv4Addr, port: u16, l: &Logins, f: &mut Found) {
             (m, s.get(&[&hp[..], &[6, 0]].concat()).or_else(|| s.get(&[&hp[..], &[5, 0]].concat())), "HP")
         }
         4329 | 4196 => {
-            // "Siemens, SIMATIC S7, CPU-1200, 6ES7 211-1AE40-0XB0, HW: 3, FW: Version V04.02.01, S C-…"
-            let p: Vec<&str> = descr.split(',').map(str::trim).collect();
-            let order = p.iter().find(|x| x.starts_with("6ES7") || x.starts_with("6GK") || x.starts_with("6AV") || x.starts_with("6AG"));
-            let fw = p.iter().find_map(|x| x.strip_prefix("FW:")).map(|x| x.replace("Version", "").trim().to_string());
-            (order.map(|x| x.to_string()).or_else(|| entity(&mut s, 13)), fw.or_else(|| entity(&mut s, 10)), "Siemens")
+            let (order, fw) = siemens(&descr);
+            (order.or_else(|| entity(&mut s, 13)), fw.or_else(|| entity(&mut s, 10)), "Siemens")
         }
         318 | 3833 => {
-            // "APC Web/SNMP Management Card (MB:v4.1.0 PF:v6.8.2 … MN:AP9630 …)" / "Product: BMX P34 2020 - Ethernet CPU. FwId: 02.90"
-            let word = |k: &str| descr.split_once(k).and_then(|(_, r)| r.split_whitespace().next()).map(|x| x.trim_end_matches([')', ',']).to_string());
-            let product = descr.split_once("Product:").map(|(_, r)| r.split(" - ").next().unwrap_or(r).trim().to_string());
-            (product.or_else(|| word("MN:")), word("FwId:").or_else(|| word("PF:")), "Schneider Electric")
+            let (m, v) = schneider(&descr);
+            (m, v, "Schneider Electric")
         }
         95 => (entity(&mut s, 13), entity(&mut s, 9), "Rockwell Automation"),
         _ if s.get(&[1, 3, 6, 1, 4, 1, 6574, 1, 5, 1, 0]).is_some() => {
@@ -303,10 +335,36 @@ fn snmp(ip: Ipv4Addr, port: u16, l: &Logins, f: &mut Found) {
             let mk = entity(&mut s, 12).unwrap_or_default();
             let (m, v) = (entity(&mut s, 13), entity(&mut s, 10).or_else(|| entity(&mut s, 9)));
             f.add("snmp", &mk, m.as_deref().unwrap_or(""), v.as_deref().unwrap_or(""));
-            return;
+            return Some(s);
         }
     };
     f.add("snmp", name, m.as_deref().unwrap_or(""), v.as_deref().unwrap_or(""));
+    Some(s)
+}
+
+// What a maker writes in a device's description, which SNMP and LLDP both give: (model, firmware).
+
+type Said = (Option<String>, Option<String>);
+
+/// "; AXIS P3225-LV; Network Camera; 9.80.3.1; Mar 11 2021; ..."
+fn axis(d: &str) -> Said {
+    let p: Vec<&str> = d.split(';').map(str::trim).filter(|x| !x.is_empty()).collect();
+    (p.first().map(|x| x.to_string()), p.get(2).map(|x| x.to_string()))
+}
+
+/// "Siemens, SIMATIC S7, CPU-1200, 6ES7 211-1AE40-0XB0, HW: 3, FW: Version V04.02.01, S C-…"
+fn siemens(d: &str) -> Said {
+    let p: Vec<&str> = d.split(',').map(str::trim).collect();
+    let order = p.iter().find(|x| ["6ES7", "6GK", "6AV", "6AG"].iter().any(|o| x.starts_with(o)));
+    let fw = p.iter().find_map(|x| x.strip_prefix("FW:")).map(|x| x.replace("Version", "").trim().to_string());
+    (order.map(|x| x.to_string()), fw)
+}
+
+/// "APC Web/SNMP Management Card (MB:v4.1.0 PF:v6.8.2 … MN:AP9630 …)" / "Product: BMX P34 2020 - Ethernet CPU. FwId: 02.90"
+fn schneider(d: &str) -> Said {
+    let word = |k: &str| d.split_once(k).and_then(|(_, r)| r.split_whitespace().next()).map(|x| x.trim_end_matches([')', ',']).to_string());
+    let product = d.split_once("Product:").map(|(_, r)| r.split(" - ").next().unwrap_or(r).trim().to_string());
+    (product.or_else(|| word("MN:")), word("FwId:").or_else(|| word("PF:")))
 }
 
 #[cfg(test)]
