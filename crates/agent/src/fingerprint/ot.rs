@@ -31,9 +31,39 @@ pub fn s7(ip: Ipv4Addr, port: u16, f: &mut Found) {
         let (order, fw) = s7_records(&r);
         if !order.is_empty() {
             f.add("s7", "Siemens", &order, &fw);
+            // SZL 0x001C (component identification): read the module serial number (index 5).
+            // Same request as 0x0011 with the SZL-ID low byte changed; a failure just skips serial.
+            let mut szlc = szl;
+            szlc[30] = 0x1c;
+            if let Some(rc) = ask(&mut s, &szlc) {
+                if let Some(serial) = s7_component(&rc, 5) {
+                    if f.serial.is_empty() {
+                        f.serial = serial;
+                    }
+                }
+            }
             return;
         }
     }
+}
+
+/// SZL 0x001C (component identification) holds one string per index: 1 = automation-system name,
+/// 2 = module name, 4 = copyright, 5 = serial number, 7 = module type name. The record length is
+/// read from the SZL header (it differs from 0x0011), so the fields are not assumed to be 28 bytes.
+fn s7_component(r: &[u8], index: u16) -> Option<String> {
+    // Same header as s7_records: LENTHDR (one record's length) at 37, record count N at 39,
+    // records from 41. Each record is index (2) then the value.
+    let rec = u16::from_be_bytes([*r.get(37)?, *r.get(38)?]) as usize;
+    let n = u16::from_be_bytes([*r.get(39)?, *r.get(40)?]) as usize;
+    if rec < 3 {
+        return None;
+    }
+    for c in r.get(41..)?.chunks_exact(rec).take(n.min(64)) {
+        if u16::from_be_bytes([c[0], c[1]]) == index {
+            return Some(text(&c[2..rec]));
+        }
+    }
+    None
 }
 
 /// Header, then records of 28 bytes: index, order number (20), type, version (4). Index 1 is the
@@ -139,18 +169,36 @@ pub mod tests {
         r
     }
 
+    /// SZL 0x001C: header (41), then 34-byte records of index (2) + a 32-byte string.
+    pub fn s7_component_answer() -> Vec<u8> {
+        let mut r = vec![0; 41];
+        r[37] = 0;
+        r[38] = 34; // LENTHDR: one record is 34 bytes
+        r[40] = 3; // three records
+        for (i, v) in [(1u16, "S7-1500 station_1"), (5, "S C-X4U284992018"), (7, "6ES7 511-1AK02-0AB0")] {
+            r.extend(i.to_be_bytes());
+            let mut field = v.as_bytes().to_vec();
+            field.resize(32, 0);
+            r.extend(field);
+        }
+        r
+    }
+
     #[test]
     fn reads_the_three() {
         assert_eq!(s7_records(&s7_answer()), ("6ES7 511-1AK02-0AB0".into(), "V2.8.1".into()));
+        assert_eq!(s7_component(&s7_component_answer(), 5), Some("S C-X4U284992018".into()));
+        assert_eq!(s7_component(&s7_component_answer(), 7), Some("6ES7 511-1AK02-0AB0".into()));
         assert_eq!(modbus_objects(&modbus_answer())[1..], [(1, "BMX P34 2020".to_string()), (2, "v2.9".to_string())]);
         assert_eq!(enip_identity(&enip_answer()), Some((1, "1756-L83E/B".into(), "33.011".into())));
     }
 
     #[test]
     fn cut_answers_do_not_panic() {
-        for full in [s7_answer(), modbus_answer(), enip_answer()] {
+        for full in [s7_answer(), modbus_answer(), enip_answer(), s7_component_answer()] {
             for n in 0..full.len() {
                 s7_records(&full[..n]);
+                s7_component(&full[..n], 5);
                 modbus_objects(&full[..n]);
                 enip_identity(&full[..n]);
             }

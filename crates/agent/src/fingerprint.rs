@@ -14,7 +14,16 @@
 //! and only as a digest, never as a readable password (an SNMP v1/v2c community is one, by design). No default passwords are tried; `public`,
 //! the community SNMP ships with, is asked because answering to it is the finding.
 
+mod bacnet;
+mod epm;
+mod melsoft;
+mod opcua;
 mod ot;
+mod pnio_cm;
+// Profinet DCP is an L2 broadcast sweep, not a per-host probe; its parser is tested and in place,
+// but the sweep is not yet called from the discovery path (needs CAP_NET_RAW and MAC→IP merge).
+#[allow(dead_code)]
+mod profinet;
 mod switch;
 mod web;
 
@@ -31,14 +40,16 @@ use it_ai_crypto::usm::{Auth, Priv};
 
 const CONNECT: Duration = Duration::from_millis(500);
 const READ: Duration = Duration::from_millis(1500);
-const PORTS: &[u16] = &[21, 22, 23, 80, 443, 502, 102, 554, 631, 5000, 8000, 8080, 8443, 44818];
-const OT_PORTS: &[u16] = &[23, 80, 102, 443, 502, 44818];
+const PORTS: &[u16] = &[21, 22, 23, 80, 443, 502, 102, 554, 631, 5000, 8000, 8080, 8443, 44818, 135, 4840];
+const OT_PORTS: &[u16] = &[23, 80, 102, 443, 502, 44818, 135, 4840];
 
 #[derive(Default, Debug, Clone)]
 pub struct Found {
     pub maker: String,
     pub model: String,
     pub firmware: String,
+    /// The module serial number, where a protocol gives it (S7 SZL 0x001C, PROFINET I&M0).
+    pub serial: String,
     /// The system's own description, which names the OS where the model does not (Cisco).
     pub os: String,
     pub name: String,
@@ -130,7 +141,7 @@ pub fn run(v: &Value) -> Result<Value, String> {
     }
     let weak: Vec<Value> = f.weak.iter().map(|(id, sev, text)| json!({"id": id, "severity": sev, "text": text})).collect();
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    Ok(json!({"ip": ip.to_string(), "maker": f.maker, "model": f.model, "firmware": f.firmware, "os": f.os, "name": f.name, "sources": f.sources, "weak": weak, "problems": f.problems, "switch": f.switch, "mac_matched": matched, "at": at}))
+    Ok(json!({"ip": ip.to_string(), "maker": f.maker, "model": f.model, "firmware": f.firmware, "serial": f.serial, "os": f.os, "name": f.name, "sources": f.sources, "weak": weak, "problems": f.problems, "switch": f.switch, "mac_matched": matched, "at": at}))
 }
 
 /// Two networks can use one address (192.168.1.1): with the hardware address the hub means in
@@ -193,6 +204,23 @@ fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins, maker: &str) -> Found {
     if has(44818) {
         step("asking its model over EtherNet/IP");
         ot::enip(ip, 44818, &mut f);
+    }
+    if has(4840) {
+        step("asking its model over OPC UA");
+        opcua::opcua(ip, 4840, &mut f);
+    }
+    if has(135) {
+        step("querying the RPC endpoint mapper");
+        epm::epm(ip, 135, &mut f);
+    }
+    // These speak UDP with no TCP port to scan first, so they run for any OT device.
+    if ot {
+        step("asking its model over BACnet");
+        bacnet::bacnet(ip, &mut f);
+        step("reading PROFINET I&M0");
+        pnio_cm::pnio_cm(ip, &mut f);
+        step("scanning for Mitsubishi MELSEC");
+        melsoft::melsoft(ip, &mut f);
     }
     step("asking its model and firmware over SNMP");
     let device = snmp(ip, 161, l, &mut f);
