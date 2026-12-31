@@ -8,7 +8,8 @@
 //! socket); `parse_identify` is pure and parses one answer frame.
 
 use std::net::Ipv4Addr;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// All 01:0e:cf:00:00:00 — the "PNDCP Multicast" address every Profinet device listens on.
 const DCP_MULTICAST: [u8; 6] = [0x01, 0x0e, 0xcf, 0x00, 0x00, 0x00];
@@ -223,7 +224,7 @@ pub fn identify(_: &str, _: Duration) -> Vec<Device> {
 }
 
 /// A maker's name for the few vendor ids worth hardcoding; DCP carries no firmware.
-fn vendor_name(vendor_id: u16) -> &'static str {
+pub fn vendor_name(vendor_id: u16) -> &'static str {
     match vendor_id {
         0x002A => "Siemens",
         _ => "",
@@ -233,6 +234,39 @@ fn vendor_name(vendor_id: u16) -> &'static str {
 /// Fold a discovered device into a `Found`, like the other protocol probes.
 pub fn add_to(d: &Device, f: &mut super::Found) {
     f.add("profinet", vendor_name(d.vendor_id), &d.device_vendor_value, "");
+}
+
+// ───────────────────────── discovery cache ─────────────────────────
+// A DCP sweep (netscan::discover) is the one place that sends the layer-2 Identify, once for a
+// whole segment. Its answers are cached here so the per-host fingerprint (fingerprint.rs), which
+// runs by IP and cannot open a raw socket of its own, can still name a Siemens/Profinet host.
+
+/// How long a swept identity stays usable — long enough for the identify calls a console makes
+/// right after a discovery, short enough not to vouch for a device that has since gone.
+const CACHE_TTL: Duration = Duration::from_secs(600);
+
+static CACHE: Mutex<Vec<(Instant, Device)>> = Mutex::new(Vec::new());
+
+/// Replace the cache with the devices the latest sweep heard.
+pub fn remember(devices: &[Device]) {
+    if let Ok(mut c) = CACHE.lock() {
+        let now = Instant::now();
+        c.clear();
+        c.extend(devices.iter().cloned().map(|d| (now, d)));
+    }
+}
+
+/// Fold a cached DCP identity for `ip` into a `Found` — maker, device type and station name —
+/// when a recent sweep saw a device at that address. First-wins, like every other probe.
+pub fn from_cache(ip: Ipv4Addr, f: &mut super::Found) {
+    let Ok(c) = CACHE.lock() else { return };
+    let now = Instant::now();
+    if let Some((_, d)) = c.iter().find(|(t, d)| now.duration_since(*t) < CACHE_TTL && d.ip == Some(ip)) {
+        add_to(d, f);
+        if f.name.is_empty() && !d.name_of_station.is_empty() {
+            f.name = d.name_of_station.clone();
+        }
+    }
 }
 
 #[cfg(test)]

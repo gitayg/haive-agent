@@ -144,6 +144,14 @@ impl Cidr {
         u32::from(ip) & self.mask() == self.base
     }
 
+    /// Whether two blocks intersect. Two CIDRs overlap iff one is a subset of the other, which
+    /// holds exactly when the smaller block's base address falls inside the larger — so testing
+    /// both directions is enough. Used to pick an interface that sits on an authorised OT segment.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn overlaps(&self, other: &Cidr) -> bool {
+        self.contains(Ipv4Addr::from(other.base)) || other.contains(Ipv4Addr::from(self.base))
+    }
+
     /// Number of addresses the block spans (including network/broadcast).
     fn span(&self) -> u64 {
         1u64 << (32 - self.prefix as u32)
@@ -387,8 +395,76 @@ pub fn discover(scope: &Scope) -> Result<Vec<Host>, String> {
             hosts.push(Host { ip: key, mac, vendor, open_ports: ports.clone(), class: class.as_str().to_string(), active: !ports.is_empty(), mode: mode.as_str(), public_ip, internet_path });
         }
     }
+    // PROFINET DCP layer-2 sweep: the one active OT discovery that is not a TCP connect. It is
+    // gated exactly like active OT probing — it runs only for an OT network the admin set to map
+    // or fingerprint, and the multicast request leaves only an interface that sits on such a
+    // segment. A device is kept only if the address it reports is itself on one of our own subnets
+    // and in that OT scope, so nothing outside admin-authorised OT space is ever emitted.
+    profinet_sweep(scope, online, egress, &mut hosts, &mut emitted);
     Ok(hosts)
 }
+
+/// Run a PROFINET DCP Identify-All on every local interface that sits on an OT segment the admin
+/// opened to active mapping, cache the answers for the per-host fingerprint, and emit or enrich
+/// the in-scope devices it names (including silent PLCs that answer no TCP port).
+#[cfg(target_os = "linux")]
+fn profinet_sweep(scope: &Scope, online: bool, egress: Option<Cidr>, hosts: &mut Vec<Host>, emitted: &mut std::collections::BTreeSet<u32>) {
+    use crate::fingerprint::profinet;
+    // OT networks the admin opened to active mapping (map or fingerprint). None → send nothing.
+    let ot_active: Vec<ScopeNet> = scope.nets.iter().filter(|n| n.class == NetClass::Ot && n.mode >= Mode::Map).cloned().collect();
+    if ot_active.is_empty() {
+        return;
+    }
+    // Sweep each interface on an authorised OT segment once; collect what every device says it is.
+    let mut swept = std::collections::BTreeSet::new();
+    let mut devices: Vec<profinet::Device> = Vec::new();
+    for (iface, sub) in local_iface_subnets() {
+        if ot_active.iter().any(|n| n.cidr.overlaps(&sub)) && swept.insert(iface.clone()) {
+            devices.extend(profinet::identify(&iface, Duration::from_millis(2500)));
+        }
+    }
+    // Keep the identities for the on-demand per-host fingerprint (it cannot sweep for itself).
+    profinet::remember(&devices);
+    for d in &devices {
+        let Some(ip) = d.ip else { continue };
+        // Only a device whose own address is on our link AND inside authorised OT scope is emitted.
+        if !is_local_ipv4(ip) {
+            continue;
+        }
+        let Some(net) = ot_active.iter().find(|n| n.cidr.contains(ip)) else { continue };
+        let key = ip.to_string();
+        let vendor = profinet::vendor_name(d.vendor_id).to_string();
+        let public_ip = is_public_v4(ip);
+        let internet_path = !public_ip && online && egress.is_some_and(|c| c.contains(ip));
+        if emitted.insert(u32::from(ip)) {
+            // A silent PLC the TCP sweep never kept: DCP gives us its MAC, vendor and that it is up.
+            hosts.push(Host {
+                ip: key,
+                mac: d.mac.clone(),
+                vendor,
+                open_ports: Vec::new(),
+                class: NetClass::Ot.as_str().to_string(),
+                active: true,
+                mode: net.mode.as_str(),
+                public_ip,
+                internet_path,
+            });
+        } else if let Some(h) = hosts.iter_mut().find(|h| h.ip == key) {
+            // Already emitted by the TCP/ARP sweep — fold in what DCP adds.
+            h.active = true;
+            if h.mac.is_empty() {
+                h.mac = d.mac.clone();
+            }
+            if h.vendor.is_empty() && !vendor.is_empty() {
+                h.vendor = vendor;
+            }
+        }
+    }
+}
+
+/// Off Linux there is no raw-socket layer-2 sweep, so discovery gains nothing from PROFINET.
+#[cfg(not(target_os = "linux"))]
+fn profinet_sweep(_: &Scope, _: bool, _: Option<Cidr>, _: &mut Vec<Host>, _: &mut std::collections::BTreeSet<u32>) {}
 
 /// Bounded parallel TCP-connect probe over the given ports. Returns, per responding host, the
 /// ports that accepted a connection. Sends no data. Never called for a passive network.
@@ -464,6 +540,28 @@ fn parse_local_subnets(text: &str) -> Vec<Cidr> {
                     }
                 }
                 break;
+            }
+        }
+    }
+    out
+}
+
+/// Local interfaces and the IPv4 subnet each is on, for the PROFINET DCP sweep — which sends a
+/// layer-2 multicast out of a named interface and so must know which interface is on an OT
+/// segment. Linux only; the sweep needs a raw AF_PACKET socket anyway. Loopback and link-local
+/// are skipped, as in `parse_local_subnets`.
+#[cfg(target_os = "linux")]
+fn local_iface_subnets() -> Vec<(String, Cidr)> {
+    let text = run("ip", &["-o", "-4", "addr", "show"]).unwrap_or_default();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some(iface) = line.split_whitespace().nth(1) else { continue };
+        let cidr = line.split_whitespace().skip_while(|t| *t != "inet").nth(1).and_then(Cidr::parse);
+        if let Some(c) = cidr {
+            let a = (c.base >> 24) as u8;
+            let b = (c.base >> 16) as u8;
+            if a != 127 && !(a == 169 && b == 254) {
+                out.push((iface.to_string(), c));
             }
         }
     }

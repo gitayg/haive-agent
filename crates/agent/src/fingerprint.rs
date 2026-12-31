@@ -20,10 +20,11 @@ mod melsoft;
 mod opcua;
 mod ot;
 mod pnio_cm;
-// Profinet DCP is an L2 broadcast sweep, not a per-host probe; its parser is tested and in place,
-// but the sweep is not yet called from the discovery path (needs CAP_NET_RAW and MAC→IP merge).
-#[allow(dead_code)]
-mod profinet;
+// Profinet DCP is an L2 multicast sweep, not a per-host probe: netscan::discover runs the sweep
+// (CAP_NET_RAW) once per OT segment and caches the answers; the per-host fingerprint below reads
+// that cache by IP. pub(crate) so discovery can reach it. Off Linux the module is a no-op stub.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod profinet;
 mod switch;
 mod web;
 
@@ -221,6 +222,9 @@ fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins, maker: &str) -> Found {
         pnio_cm::pnio_cm(ip, &mut f);
         step("scanning for Mitsubishi MELSEC");
         melsoft::melsoft(ip, &mut f);
+        // Station name and device type from the last PROFINET DCP sweep, if it saw this address.
+        step("matching PROFINET DCP identity");
+        profinet::from_cache(ip, &mut f);
     }
     step("asking its model and firmware over SNMP");
     let device = snmp(ip, 161, l, &mut f);
