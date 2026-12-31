@@ -119,7 +119,22 @@ pub fn enip(ip: Ipv4Addr, port: u16, f: &mut Found) {
         }
     }
     if let Some((vendor, name, rev)) = enip_identity(&r) {
-        f.add("ethernet-ip", if vendor == 1 { "Rockwell Automation" } else { "" }, &name, &rev);
+        f.add("ethernet-ip", cip_vendor(vendor), &name, &rev);
+    }
+}
+
+/// Maker from an EtherNet/IP CIP Identity Vendor ID (the ODVA registry, the few met in the field).
+/// Honeywell (3) covers the ControlEdge PLC/RTU/900 family: a ControlEdge controller with its
+/// EtherNet/IP Server enabled answers List/Request Identity with this id and its own product name,
+/// so the device names its own model and we supply the maker. OPC UA (opcua.rs) catches the same
+/// controllers by their application description, the ControlEdge's primary interface.
+fn cip_vendor(id: u16) -> &'static str {
+    match id {
+        1 => "Rockwell Automation",
+        2 => "Namco Controls",
+        3 => "Honeywell",
+        4 => "Parker Hannifin",
+        _ => "",
     }
 }
 
@@ -193,9 +208,35 @@ pub mod tests {
         assert_eq!(enip_identity(&enip_answer()), Some((1, "1756-L83E/B".into(), "33.011".into())));
     }
 
+    /// A List Identity answer from a Honeywell ControlEdge controller (CIP Vendor ID 3).
+    fn honeywell_enip_answer() -> Vec<u8> {
+        let name = b"ControlEdge 900";
+        let mut r = vec![0; 63];
+        (r[0], r[24], r[26]) = (0x63, 1, 0x0c);
+        (r[48], r[54], r[55], r[62]) = (3, 5, 2, name.len() as u8);
+        r.extend(name);
+        r
+    }
+
+    #[test]
+    fn reads_a_honeywell_controledge() {
+        assert_eq!(cip_vendor(3), "Honeywell");
+        assert_eq!(cip_vendor(1), "Rockwell Automation");
+        assert_eq!(cip_vendor(9999), "");
+        let (vendor, name, rev) = enip_identity(&honeywell_enip_answer()).expect("identity");
+        assert_eq!(vendor, 3);
+        assert_eq!(name, "ControlEdge 900");
+        assert_eq!(rev, "5.002");
+        let mut f = super::Found::default();
+        f.add("ethernet-ip", cip_vendor(vendor), &name, &rev);
+        assert_eq!(f.maker, "Honeywell");
+        assert_eq!(f.model, "ControlEdge 900");
+        assert!(f.sources.contains(&"ethernet-ip"));
+    }
+
     #[test]
     fn cut_answers_do_not_panic() {
-        for full in [s7_answer(), modbus_answer(), enip_answer(), s7_component_answer()] {
+        for full in [s7_answer(), modbus_answer(), enip_answer(), honeywell_enip_answer(), s7_component_answer()] {
             for n in 0..full.len() {
                 s7_records(&full[..n]);
                 s7_component(&full[..n], 5);
