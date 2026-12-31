@@ -31,7 +31,7 @@ fn install(has: impl Fn(&str) -> bool) -> Option<Vec<Vec<&'static str>>> {
     None
 }
 
-pub(super) fn by_hand() -> String {
+fn by_hand() -> String {
     match install(|p| in_path(p).is_some()).and_then(|v| v.last().map(|c| c[0])) {
         Some("apt-get") => format!("sudo apt install {PLAYER}"),
         Some("pacman") => format!("sudo pacman -S {PLAYER}"),
@@ -39,6 +39,21 @@ pub(super) fn by_hand() -> String {
         None => format!("install {PLAYER}"),
     }
 }
+
+/// What the set-up still lacks. `trouble`: why the last "turn on" did not manage it.
+pub(super) fn missing(on: bool, installing: bool, trouble: &str) -> Option<String> {
+    if player().is_some() {
+        return (on && !trouble.is_empty()).then(|| trouble.to_string());
+    }
+    Some(match (on, installing) {
+        (_, true) => "the video player (mpv) is being installed".into(),
+        (true, false) if !trouble.is_empty() => format!("the video player (mpv) could not be installed: {trouble}"),
+        _ => format!("the video player: {}", by_hand()),
+    })
+}
+
+/// Before the port opens: nothing to do here.
+pub(super) fn before_the_port() {}
 
 /// Runs a command to its end; its last words when it fails.
 fn run(argv: &[&str], limit: Duration) -> Result<String, String> {

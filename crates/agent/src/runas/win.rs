@@ -15,7 +15,7 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::RemoteDesktop::{WTSActive, WTSEnumerateSessionsW, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQueryUserToken, WTS_SESSION_INFOW};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess, InitializeProcThreadAttributeList, OpenProcessToken, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP,
+    CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess, InitializeProcThreadAttributeList, OpenProcessToken, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP,
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
@@ -176,6 +176,16 @@ impl Proc {
     pub(crate) fn pid(&self) -> u32 {
         self.pid
     }
+    /// Its exit code, when it ends within `ms`.
+    #[cfg(feature = "screen")]
+    pub(crate) fn code(&self, ms: u32) -> Option<i32> {
+        let mut code = u32::MAX;
+        unsafe { WaitForSingleObject(self.handle as HANDLE, ms) == 0 && GetExitCodeProcess(self.handle as HANDLE, &mut code) != 0 }.then_some(code as i32)
+    }
+    #[cfg(feature = "screen")]
+    pub(crate) fn kill(&self) {
+        unsafe { TerminateProcess(self.handle as HANDLE, 1) };
+    }
     pub(crate) fn wait(&mut self) -> i32 {
         let mut code: u32 = u32::MAX;
         unsafe {
@@ -203,15 +213,67 @@ fn profile(t: &Token) -> Option<String> {
 pub(super) fn spawn(cmd: &str, cwd: Option<&str>, out: File, err: File) -> Result<(Proc, String), String> {
     let (tok, who) = token()?;
     let nul = File::open("NUL").map_err(|e| e.to_string())?;
+    let sys = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let shell = format!("{sys}\\System32\\cmd.exe");
+    let line = format!("cmd /S /C \"{}\"", crate::wingetflags::noninteractive(cmd));
+    launch(tok, who, &shell, &line, cwd, nul, out, err)
+}
+
+/// Someone is signed in there; for an agent that is no service: it is this agent's own session.
+#[cfg(feature = "screen")]
+pub(crate) fn someone_in(session: u32) -> bool {
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    if !crate::winsession::is_session0() {
+        let mut own = u32::MAX;
+        return unsafe { ProcessIdToSessionId(std::process::id(), &mut own) } != 0 && own == session;
+    }
+    let mut t: HANDLE = null_mut();
+    unsafe { WTSQueryUserToken(session, &mut t) != 0 && !t.is_null() && { CloseHandle(t); true } }
+}
+
+/// `exe`, this agent's own program, as the person at the computer's screen (not one signed in over
+/// Remote Desktop) and without administrator rights.
+#[cfg(feature = "screen")]
+pub(crate) fn at_the_screen(exe: &std::path::Path, args: &str, input: File, out: File) -> Result<Proc, String> {
+    let session = unsafe { WTSGetActiveConsoleSessionId() };
+    if session == u32::MAX || !someone_in(session) {
+        return Err("nobody is signed in at the screen".into());
+    }
+    let (tok, who) = token()?;
+    let nul = std::fs::OpenOptions::new().write(true).open("NUL").map_err(|e| e.to_string())?;
+    launch(tok, who, &exe.display().to_string(), &format!("\"{}\" {args}", exe.display()), None, input, out, nul).map(|(p, _)| p)
+}
+
+/// This agent's own account, as S-1-….
+#[cfg(feature = "screen")]
+pub(crate) fn own_sid() -> Result<String, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    let t = own()?;
+    let mut buf = [0u64; 32];
+    let mut n = 0;
+    unsafe {
+        let mut s = null_mut();
+        if GetTokenInformation(t.0, TokenUser, buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf) as u32, &mut n) == 0 || ConvertSidToStringSidW((*(buf.as_ptr() as *const TOKEN_USER)).User.Sid, &mut s) == 0 {
+            return Err(os_err("could not read this agent's own account"));
+        }
+        let len = (0..).take_while(|i| *s.add(*i) != 0).count();
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(s, len));
+        LocalFree(s.cast());
+        Ok(sid)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch(tok: Option<Token>, who: String, exe: &str, line: &str, cwd: Option<&str>, nul: File, out: File, err: File) -> Result<(Proc, String), String> {
     let handles: [HANDLE; 3] = [nul.as_raw_handle().cast(), out.as_raw_handle().cast(), err.as_raw_handle().cast()];
     for h in handles {
         if unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
             return Err(os_err("could not pass the output on"));
         }
     }
-    let sys = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-    let shell = wide(format!("{sys}\\System32\\cmd.exe"));
-    let mut line = wide(format!("cmd /S /C \"{}\"", crate::wingetflags::noninteractive(cmd)));
+    let shell = wide(exe);
+    let mut line = wide(line);
     let dir = cwd.map(String::from).or_else(|| profile(tok.as_ref()?)).or_else(|| tok.is_none().then(|| std::env::var("USERPROFILE").ok()).flatten()).unwrap_or_else(|| "C:\\".into());
     let dir = wide(dir);
     let mut desktop = wide("winsta0\\default");

@@ -2,6 +2,7 @@
 // Copyright (c) 2024-2026 Itay Glick
 
 //! The full-screen player: mpv as the person at the screen, with a fixed command line.
+use super::common::Over;
 use super::desk::Desk;
 use super::h264::{Frame, Queue};
 use std::io::{Read, Write};
@@ -14,12 +15,6 @@ use std::time::{Duration, Instant};
 /// mpv's exit code when the person at the screen ended it: Esc, or closing the window.
 const BY_PERSON: i32 = 4;
 const KEYS: &str = "ESC quit 4\nq quit 4\nCLOSE_WIN quit 4\n";
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Over {
-    Person,
-    Failed(String),
-}
 
 pub(super) struct Player {
     child: Arc<Mutex<Child>>,

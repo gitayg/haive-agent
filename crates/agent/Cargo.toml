@@ -83,6 +83,10 @@ tao = "0.37.3"
 wry = "0.45"
 
 [target.'cfg(windows)'.dependencies]
+# The TLS port of the extra screen (extrascreen/listen.rs), as on Linux below; socket2 for one
+# socket on IPv4 and IPv6 and the keepalive times, which std has no call for.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+socket2 = { version = "0.6", features = ["all"] }
 winreg = "0.52"
 # Native security-posture probes (winprobe.rs): WMI queries for AV/BitLocker/
 # firewall/services instead of shelling out to PowerShell/manage-bde/netsh.
@@ -127,6 +131,15 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Registry",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_UI_WindowsAndMessaging",
+    # extrascreen/win: the picture's window and keys, the monitor's modes and scaling, keeping it
+    # awake, a file only this account can read, and the network cards.
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi",
+    "Win32_System_Power",
+    "Win32_Security_Authorization",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
 ] }
 # winbootstrap.rs (native winget bootstrap via the WinRT AppX PackageManager) +
 # winupdate.rs (native OS-update check/install via the Windows Update Agent COM
@@ -141,6 +154,13 @@ windows = { version = "0.59", features = [
     "Win32_System_UpdateAgent",
     # h264.rs: the Media Foundation H.264 encoder MFT.
     "Win32_Media_MediaFoundation",
+    # extrascreen/win/draw.rs: the decoded picture on the screen.
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
     "Win32_System_Variant",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",

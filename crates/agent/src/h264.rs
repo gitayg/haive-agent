@@ -20,6 +20,9 @@ mod tests;
 
 use std::sync::OnceLock;
 
+#[cfg(all(windows, feature = "screen"))]
+pub(crate) use win::ready as media_foundation;
+
 /// Frames between forced IDRs when the caller never asks for one.
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 const GOP: u32 = 300;

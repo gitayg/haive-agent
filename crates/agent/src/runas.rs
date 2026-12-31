@@ -29,6 +29,8 @@ mod win;
 use win as os;
 
 pub(crate) use os::Proc;
+#[cfg(all(windows, feature = "screen"))]
+pub(crate) use win::{at_the_screen, own_sid, someone_in};
 
 const MAX_OUTPUT: usize = 256 * 1024;
 

@@ -25,7 +25,7 @@ mod setup;
 #[cfg(windows)]
 pub use win::*;
 #[cfg(windows)]
-pub use {ask::{get_ep, post_ep, report}, setup::{hub_answered, main as setup, uninstall}};
+pub use {ask::{get_ep, post_ep, report}, setup::{hub_answered, is_admin, program_files, main as setup, uninstall}};
 
 /// One argument for a Windows command line, by the rules `CommandLineToArgvW` reads it back with.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]

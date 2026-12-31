@@ -2,8 +2,8 @@
 // Copyright (c) 2024-2026 Itay Glick
 
 //! What the hub can ask, the ticket, and the one picture that can be up.
+use super::common::{Ask, Screen};
 use super::desk::Desk;
-use super::display::{Ask, Screen};
 use super::player::Player;
 use super::{listen, net, setup};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const PORT: u16 = 8768;
+/// The first port it tries; one of the next nine when another program has it.
+pub(super) const PORT: u16 = 8768;
 /// A ticket's life; the hub renews it while the token behind it is good.
 const TICKET: u64 = 24 * 3600;
 
@@ -118,11 +119,17 @@ fn file() -> std::path::PathBuf {
 /// Written whole, readable by this account only.
 pub(super) fn write_private(p: &std::path::Path, b: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let tmp = p.with_extension("new");
     let _ = std::fs::create_dir_all(super::dir());
     let _ = std::fs::remove_file(&tmp);
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).and_then(|mut f| f.write_all(b).and_then(|_| f.sync_all())).and_then(|_| std::fs::rename(&tmp, p)).map_err(|e| format!("{}: {e}", p.display()))
+    #[cfg(unix)]
+    let f = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)
+    };
+    #[cfg(windows)]
+    let f = super::setup::create_private(&tmp);
+    f.and_then(|mut f| f.write_all(b).and_then(|_| f.sync_all())).and_then(|_| std::fs::rename(&tmp, p)).map_err(|e| format!("{}: {e}", p.display()))
 }
 
 impl S {
@@ -190,6 +197,9 @@ pub fn off() {
 }
 
 fn listen_now() -> Result<(), String> {
+    if lock().port.is_none() {
+        setup::before_the_port();
+    }
     let mut g = lock();
     if g.port.is_some() {
         return Ok(());
@@ -288,15 +298,7 @@ fn look() -> Look {
     } else if !port {
         missing.push("the agent could not open its port for the picture".into());
     }
-    if setup::player().is_none() {
-        missing.push(match (on, installing) {
-            (_, true) => "the video player (mpv) is being installed".into(),
-            (true, false) if !trouble.is_empty() => format!("the video player (mpv) could not be installed: {trouble}"),
-            _ => format!("the video player: {}", setup::by_hand()),
-        });
-    } else if on && !trouble.is_empty() {
-        missing.push(trouble);
-    }
+    missing.extend(setup::missing(on, installing, &trouble));
     let desk = Desk::find();
     let mut screen = None;
     match &desk {
@@ -327,6 +329,7 @@ fn status() -> Value {
         "addresses": if g.port.is_some() { addresses } else { vec![] },
         "modes": l.screen.as_ref().map(|s| json!(s.modes)).unwrap_or(json!([])),
         "current_mode": l.screen.as_ref().map(|s| s.current.clone()).unwrap_or_default(),
+        "scale": l.screen.as_ref().map(|s| s.scale),
         "locked": l.desk.as_ref().is_some_and(|d| d.locked()),
         "showing": g.show.is_some(),
         "ended_at_device": ended,
@@ -511,6 +514,8 @@ fn restore() {
             }
         }
     };
+    #[cfg(windows)]
+    super::desk::let_go();
     if done {
         let mut g = lock();
         g.kept.before = None;

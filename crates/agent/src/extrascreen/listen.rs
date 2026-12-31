@@ -3,15 +3,15 @@
 
 //! The port the Mac connects to: TLS with this agent's own certificate, the ticket, then the picture.
 use super::desk::Desk;
+use super::common::{Ask, Over};
 use super::h264::Cutter;
-use super::player::{Over, Player};
+use super::net;
+use super::player::Player;
 use super::state::{self, Show};
-use super::{display::Ask, net};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde_json::json;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::os::fd::{AsRawFd, FromRawFd};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -79,7 +79,27 @@ pub(super) fn fingerprint() -> Result<String, String> {
     cert().map(|c| it_ai_crypto::sha256_hex(&c.der))
 }
 
+#[cfg(windows)]
 fn bind(port: u16) -> std::io::Result<TcpListener> {
+    use socket2::{Domain, Socket, Type};
+    // Both families on one socket: on Windows a socket is for IPv6 alone unless told otherwise.
+    let both = || -> std::io::Result<TcpListener> {
+        let s = Socket::new(Domain::IPV6, Type::STREAM, None)?;
+        s.set_only_v6(false)?;
+        s.bind(&SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)).into())?;
+        s.listen(16)?;
+        Ok(TcpListener::from(s))
+    };
+    match both() {
+        // No IPv6 on this computer.
+        Err(e) if !matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied) => TcpListener::bind(("0.0.0.0", port)),
+        r => r,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn bind(port: u16) -> std::io::Result<TcpListener> {
+    use std::os::fd::FromRawFd;
     // Both families on one socket; std's own listener leaves that to a system setting.
     let v6 = unsafe {
         let fd = libc::socket(libc::AF_INET6, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
@@ -112,7 +132,7 @@ fn bind(port: u16) -> std::io::Result<TcpListener> {
 pub(super) fn open(want: u16) -> Result<Port, String> {
     cert()?;
     let mut last = String::new();
-    for p in (0..10).filter_map(|i| want.checked_add(i)) {
+    for p in std::iter::once(want).chain((state::PORT..state::PORT + 10).filter(|p| *p != want)) {
         match bind(p) {
             Ok(l) => {
                 let stop = Arc::new(AtomicBool::new(false));
@@ -186,7 +206,15 @@ fn quiet(e: &std::io::Error) -> bool {
 }
 
 /// A pulled cable is noticed in about six seconds.
+#[cfg(windows)]
 fn keepalive(s: &TcpStream) {
+    let k = socket2::TcpKeepalive::new().with_time(Duration::from_secs(3)).with_interval(Duration::from_secs(1)).with_retries(3);
+    let _ = socket2::SockRef::from(s).set_tcp_keepalive(&k);
+}
+
+#[cfg(target_os = "linux")]
+fn keepalive(s: &TcpStream) {
+    use std::os::fd::AsRawFd;
     let set = |level, name, v: i32| unsafe { libc::setsockopt(s.as_raw_fd(), level, name, &v as *const i32 as *const _, 4) };
     set(libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1);
     set(libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 3);
@@ -348,7 +376,7 @@ mod tests {
         let p = l.local_addr().unwrap().port();
         assert!(TcpStream::connect(("127.0.0.1", p)).is_ok(), "IPv4");
         // Where this computer has IPv6 at all.
-        if std::path::Path::new("/proc/net/if_inet6").exists() && TcpListener::bind("[::1]:0").is_ok() {
+        if (cfg!(windows) || std::path::Path::new("/proc/net/if_inet6").exists()) && TcpListener::bind("[::1]:0").is_ok() {
             assert!(TcpStream::connect(("::1", p)).is_ok(), "IPv6");
         }
         assert_eq!(bind(p).unwrap_err().kind(), ErrorKind::AddrInUse);

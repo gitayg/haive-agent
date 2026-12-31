@@ -4,36 +4,10 @@
 //! The main monitor's modes, read and changed as the person signed in at the screen: GNOME's own
 //! `org.gnome.Mutter.DisplayConfig` on Wayland, `xrandr` on X11. A change is temporary: the desktop
 //! forgets it when it starts again.
-use serde::{Deserialize, Serialize};
+use super::common::{sorted, Ask, Mode, Screen};
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use zbus::zvariant::{OwnedValue, Value};
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(super) struct Mode {
-    pub id: String,
-    pub width: u32,
-    pub height: u32,
-    pub hertz: f64,
-}
-
-/// The monitor the picture goes on.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(super) struct Screen {
-    pub connector: String,
-    pub current: String,
-    pub scale: f64,
-    pub modes: Vec<Mode>,
-    /// How many monitors are on.
-    pub monitors: usize,
-}
-
-#[derive(Serialize, Deserialize, Debug)]
-#[serde(tag = "op", rename_all = "lowercase")]
-pub(super) enum Ask {
-    Read,
-    Set { connector: String, mode: String, scale: Option<f64> },
-}
 
 /// `--extra-screen-helper`: one question on stdin, one answer on stdout, as the desktop's person.
 pub(super) fn helper() -> i32 {
@@ -91,12 +65,6 @@ fn screen_of(s: &State) -> Result<Screen, String> {
 
 fn hertz(f: f64) -> f64 {
     (f * 1000.0).round() / 1000.0
-}
-
-fn sorted(mut v: Vec<Mode>) -> Vec<Mode> {
-    v.sort_by(|a, b| (b.width * b.height, b.width).cmp(&(a.width * a.height, a.width)).then(b.hertz.total_cmp(&a.hertz)));
-    v.dedup_by(|a, b| a.id == b.id);
-    v
 }
 
 /// The whole layout again, with the main monitor in `mode`: what stands right of it or below it moves.

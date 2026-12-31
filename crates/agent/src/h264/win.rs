@@ -43,8 +43,20 @@ fn com_init() {
 
 fn mf_startup() -> Result<(), String> {
     static MF: OnceLock<Result<(), String>> = OnceLock::new();
-    MF.get_or_init(|| unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(|e| format!("MFStartup failed: {e}")))
+    // Windows N comes without it. It is loaded at its first use (build.rs), which must not happen then.
+    let there = || {
+        use windows_sys::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+        let name: Vec<u16> = "mfplat.dll\0".encode_utf16().collect();
+        !unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_null()
+    };
+    MF.get_or_init(|| if !there() { Err("this Windows has no Media Foundation".into()) } else { unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(|e| format!("MFStartup failed: {e}")) })
         .clone()
+}
+
+/// COM and Media Foundation on this thread, for the decoder too (extrascreen/win/decode.rs).
+pub(crate) fn ready() -> Result<(), String> {
+    com_init();
+    mf_startup()
 }
 
 fn e(what: &str) -> impl Fn(windows::core::Error) -> String + '_ {

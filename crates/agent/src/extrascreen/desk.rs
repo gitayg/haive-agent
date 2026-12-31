@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 Itay Glick
 
 //! The person signed in at the screen, their desktop's environment, and programs run as them.
-use super::display::{Ask, Screen};
+use super::common::{Ask, Screen};
 use crate::assist::Person;
 use std::collections::BTreeMap;
 use std::io::Write;

@@ -1,0 +1,63 @@
+name: extra-screen-windows
+
+# The extra screen on a real Windows (crates/agent/src/extrascreen/win/tests.rs): the picture on
+# its desktop, Esc, the monitor's mode, the firewall's rule; as an ordinary agent and as a service
+# (SYSTEM in session 0). On work branches that touch it, and by hand. Publishes nothing.
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths:
+      - crates/agent/src/extrascreen.rs
+      - crates/agent/src/extrascreen/**
+      - crates/agent/src/h264.rs
+      - crates/agent/src/h264/**
+      - crates/agent/src/runas/win.rs
+      - crates/agent/build.rs
+      - .github/workflows/extra-screen-windows.yml
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: extra-screen-windows
+      - run: cargo build --bin it-ai --locked
+      - run: cargo test -p it-ai-agent --bin it-ai --locked --no-run
+      - name: Who is signed in
+        shell: pwsh
+        run: |
+          whoami; quser; (Get-Process -Id $PID).SessionId
+          Get-CimInstance Win32_VideoController | Format-List Name,CurrentHorizontalResolution,CurrentVerticalResolution,CurrentRefreshRate
+          Get-NetAdapter | Format-Table -AutoSize
+      - name: The parts
+        run: cargo test -p it-ai-agent --bin it-ai --locked -- extrascreen:: h264:: runas:: firewall:: --nocapture
+      - name: As an ordinary agent
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $t = (Get-ChildItem target\debug\deps\it_ai-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+          $env:HOME = "$env:RUNNER_TEMP\home1"; New-Item -ItemType Directory $env:HOME | Out-Null
+          & $t extrascreen::wintests:: --ignored --nocapture --test-threads 1
+          exit $LASTEXITCODE
+      - name: As a service
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $t = (Get-ChildItem target\debug\deps\it_ai-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+          $h = "$env:RUNNER_TEMP\home2"; New-Item -ItemType Directory $h | Out-Null
+          "@echo off`r`nset HOME=$h`r`n`"$t`" extrascreen::wintests:: --ignored --nocapture --test-threads 1 > `"$h\out.txt`" 2>&1`r`necho %ERRORLEVEL%> `"$h\code.txt`"" | Set-Content -Encoding ascii "$h\run.cmd"
+          schtasks /create /tn xs /tr "$h\run.cmd" /sc once /st 00:00 /ru SYSTEM /rl highest /f
+          schtasks /run /tn xs
+          for ($i = 0; $i -lt 300 -and -not (Test-Path "$h\code.txt"); $i++) { Start-Sleep 1 }
+          Get-Content "$h\out.txt"
+          exit [int](Get-Content "$h\code.txt")

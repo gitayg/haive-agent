@@ -61,7 +61,7 @@ pub fn add_args(port: u16) -> Vec<String> {
 /// netsh with each argument passed verbatim (`name="IT-AI LAN direct"` must reach it
 /// with its quotes, as netsh documents it), and no console window.
 #[cfg(windows)]
-fn netsh(args: &[String]) -> std::io::Result<std::process::Output> {
+pub(crate) fn netsh(args: &[String]) -> std::io::Result<std::process::Output> {
     use std::os::windows::process::CommandExt;
     let mut c = std::process::Command::new("netsh");
     for a in args {
