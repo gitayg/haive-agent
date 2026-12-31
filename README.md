@@ -1408,20 +1408,22 @@ Up to 3.26.0 they needed `VCRUNTIME140.dll`, and a clean machine stopped with "T
 execution cannot proceed because VCRUNTIME140.dll was not found". The release build checks
 that no Windows binary imports a VCRUNTIME/MSVCP DLL.
 
-## Extra screen: this computer's monitor for a Mac (3.65.0)
+## Extra screen: this computer's monitor for a Mac (3.65.0, Windows 3.66.0)
 
 A Mac running RubberMAC uses this computer's monitor as one more screen (hub 3.96.0). The Mac makes the
-picture and sends it straight to the agent over the local network; the agent shows it full screen with mpv
+picture and sends it straight to the agent over the local network; the agent shows it full screen
 and puts the monitor back at the end. No SSH server, no new login, and nothing of the picture goes through
 the hub.
 
-- **Turned on by the owner**, per device, in the dashboard. A root agent then installs mpv from the system's
-  own packages and opens its port (TCP 8768) in ufw or firewalld when one is on. The dashboard says "ready", or
+- **Turned on by the owner**, per device, in the dashboard. On Linux a root agent then installs mpv from
+  the system's own packages and opens its port (TCP 8768) in ufw or firewalld when one is on. On Windows there is
+  nothing to install; an agent with administrator rights adds one firewall rule for this program and the local
+  subnet, and removes it when it is turned off. The dashboard says "ready", or
   what is missing.
 - **A read-only device token can use it**, for up to 365 days, when it was made with "Can use it as an extra
   screen". The token gives no shell, files, input or view of this computer's screen through it.
 - **Esc ends it** at the device, and it stays ended until the Mac's user connects again.
-- **Linux with GNOME on Wayland, or X11.** Windows and macOS answer "not supported yet".
+- **Linux with GNOME on Wayland, or X11, and Windows 10 and 11.** macOS answers "not supported yet".
 
 The requests, the ticket and the stream: [docs/EXTRA-SCREEN.md](docs/EXTRA-SCREEN.md). MCP tool: `extra_screen`.
 

@@ -1,7 +1,7 @@
-# Extra screen (agent 3.65.0, hub 3.96.0)
+# Extra screen (agent 3.65.0, hub 3.96.0; on Windows agent 3.66.0, hub 3.97.0)
 
 A computer that makes its own picture (RubberMAC on a Mac) shows it on the monitor of an enrolled Linux
-device. The hub only arranges it; the picture goes straight to the agent over the local network.
+or Windows device. The hub only arranges it; the picture goes straight to the agent over the local network.
 
 ## 1. Ask the hub
 
@@ -31,10 +31,11 @@ the picture was ended at the device. Any other field is refused.
 | `addresses` | `[{address, wifi, port}]`: wired first, IPv4 then IPv6. An IPv6 link-local address (`fe80::…`) comes without a zone: add your own interface (`%en0`). It stays the same after a restart |
 | `modes` | `[{id, width, height, hertz}]` of the main monitor, every refresh rate it has |
 | `current_mode` | the id of the one that is on |
+| `scale` | the main monitor's scaling, 1.5 for 150% (from agent 3.66.0). Null when no desktop answers. The picture itself is not scaled: one of its pixels is one of the monitor's |
 | `locked` | the lock screen is on. A picture can be opened then, and shows once someone unlocks |
 | `showing` | a picture is up |
 | `ended_at_device` | someone at the device ended the last one |
-| `supported` | false on Windows and macOS (`error`: "not supported yet") |
+| `supported` | false on macOS (`error`: "not supported yet") |
 
 `open` also has:
 
@@ -75,12 +76,34 @@ the same ticket. That also works after the agent or the device restarts, once so
 
 ## What the device does
 
-- Shows it full screen on the main monitor with mpv, as the person signed in. A frame that comes while an
-  earlier one still waits for the monitor replaces it. When the decoder can't keep up, everything older than
+- Shows it full screen on the main monitor, as the person signed in: with mpv on Linux, in a window of the
+  agent's own on Windows. A frame that comes while an earlier one still waits for the monitor replaces it. When the decoder can't keep up, everything older than
   0.3 seconds is dropped until the next keyframe.
-- Changes the mode temporarily (GNOME: `ApplyMonitorsConfig` method 1; X11: `xrandr`) and puts the earlier one
+- Changes the mode temporarily (GNOME: `ApplyMonitorsConfig` method 1; X11: `xrandr`; Windows: `CDS_FULLSCREEN`) and puts the earlier one
   back at the end, also when the agent was killed in between, unless someone changed it since.
 - Keeps the desktop from going idle while the picture is up. It never touches the lock screen.
 - Accepts connections only from its own local network, and listens only while the owner has the feature on.
 
-Everything is in `~/.it-ai/extra-screen.json` and `extra-screen.key` (0600). The ticket is kept as a hash.
+Everything is in `~/.it-ai/extra-screen.json` and `extra-screen.key`, which only the agent's own account can
+read. The ticket is kept as a hash.
+
+## Windows
+
+- **Nothing to install.** Windows' own H.264 decoder (Media Foundation) decodes, on the graphics card when that
+  works, and Direct3D shows it. Windows N, and Windows Server until it is added, have no such decoder: `missing`
+  then gives the command that adds it.
+- **A service shows it too.** The window belongs to the person at the computer's own screen and has no
+  administrator rights. Someone signed in over Remote Desktop only does not count: `missing` says that nobody is
+  signed in at the screen.
+- **Esc** works whichever program has the keyboard when there is one monitor. With several, the person may be
+  working on another one: then it works after a click on the picture.
+- **The lock screen and a UAC prompt** cover the picture and do not end it.
+- **The mode** belongs to a helper of the agent in the person's session. Windows takes it back when that helper
+  ends, and it ends with the agent. Windows has no "changed for a moment" for the scaling, so that stays as it is.
+  Windows gives refresh rates as whole numbers: an id says `@59`, and `hertz` 59.94.
+- **The firewall:** turning it on adds one inbound rule, "IT-AI extra screen": this program, TCP 8768 to 8777
+  (the agent takes the next port when another program has 8768), the local subnet only. Turning it off removes
+  the rule. An agent without administrator rights can't add it: `missing` then has the command for an
+  administrator.
+- **Addresses:** network cards, and Hyper-V switches that lead out through one ("vEthernet (…)" with the card's
+  hardware address or with a gateway). Hyper-V's own Default Switch is left out.
