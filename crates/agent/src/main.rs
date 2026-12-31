@@ -86,6 +86,7 @@ mod winbootstrap;
 mod winupdate;
 mod enrollprompt;
 mod monitor;
+mod extrascreen;
 mod appnotify;
 mod netname;
 mod pqhub;
@@ -596,6 +597,9 @@ pub(crate) fn agent_main() {
     if let Some(code) = assist::main(std::env::args().nth(1).as_deref()) {
         std::process::exit(code);
     }
+    if let Some(code) = extrascreen::helper(std::env::args().nth(1).as_deref()) {
+        std::process::exit(code);
+    }
     // Root's half of `elevate`; its arguments are the agent's own after the first two.
     let mut raw = std::env::args().skip(1);
     if raw.next().as_deref() == Some("--root-setup") {
@@ -807,6 +811,7 @@ pub(crate) fn agent_main() {
     }
     // Monitor mode was on when this agent last ran (a reboot, an update): turn it on again.
     monitor::restore_later();
+    extrascreen::start();
     // #22 — if isolation was left on, revert it (deadline passed) or re-arm the watchdog.
     isolate::arm_on_start();
     if let Some(relay_addr) = args.relay.clone() {

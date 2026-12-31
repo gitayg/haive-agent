@@ -65,6 +65,7 @@ pub const TOOLS: &[(&str, &str, Tier)] = &[
     ("message_user", "device_action", Tier::Change),
     ("monitor", "monitor", Tier::Change),
     ("monitor_note", "monitor_note", Tier::Read),
+    ("extra_screen", "extra_screen", Tier::Read),
     ("install_package", "device_action", Tier::Change),
     ("run_plugin", "device_action", Tier::Change),
     ("job_stop", "job_stop", Tier::Change),

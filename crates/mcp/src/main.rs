@@ -16,6 +16,7 @@ mod approval;
 mod approval_list;
 mod fetch;
 mod clipboard;
+mod extrascreen;
 mod fsread;
 mod jobs;
 mod lan;
@@ -361,7 +362,7 @@ impl Srv {
     }
 
     fn with(hub: String, mtok: String, owner: String, wait: Wait) -> Self {
-        let mut tool_router = Self::tool_router() + Self::job_router() + Self::approval_router() + Self::approval_list_router() + Self::fetch_router() + Self::fsread_router() + Self::clipboard_router() + Self::lan_router() + Self::share_router();
+        let mut tool_router = Self::tool_router() + Self::extra_screen_router() + Self::job_router() + Self::approval_router() + Self::approval_list_router() + Self::fetch_router() + Self::fsread_router() + Self::clipboard_router() + Self::lan_router() + Self::share_router();
         policy::annotate(&mut tool_router);
         let session = std::sync::Arc::new(session::Session::new(hub.clone(), mtok, owner.clone(), build_client(Default::default())));
         let ctl = session.base();

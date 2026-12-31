@@ -155,6 +155,8 @@ windows = { version = "0.59", features = [
 # every Wayland desktop already ships.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5.19.1"
+# The TLS port of the extra screen (extrascreen/listen.rs); the provider is it-ai-crypto's.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 pipewire = { version = "0.9", optional = true }
 # The assistant's tray icon (assist/linux.rs): StatusNotifierItem over D-Bus, no GTK. 0.3 is the line on zbus 5, as above.
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"], optional = true }

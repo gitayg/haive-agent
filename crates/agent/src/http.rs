@@ -652,6 +652,7 @@ fn privileged_path(path: &str) -> bool {
             | "/jobs/list"
             | "/monitor"
             | "/monitor/note"
+            | "/extra-screen"
             | "/e2e/v1/open"
             | "/e2e/v1/call"
     ) || path.starts_with("/shell/")
@@ -873,6 +874,12 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
                 Ok(msg) => json_resp(&serde_json::json!({"ok": true, "on": on, "message": msg}), 200),
                 Err(e) => json_resp(&serde_json::json!({"ok": false, "error": e}), 409),
             }
+        }
+        (Method::Post, "/extra-screen") => {
+            let mut b = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 4096), &mut b);
+            let (st, v) = crate::extrascreen::call(&serde_json::from_str(&b).unwrap_or_default());
+            json_resp(&v, st)
         }
         (Method::Post, "/monitor/note") => {
             let mut b = String::new();
@@ -1381,6 +1388,7 @@ fn send_wol(mac: &str) -> Result<(), String> {
 fn dissolve_ep() -> Resp {
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(500));
+        crate::extrascreen::off();
         crate::persistence::uninstall();
         #[cfg(windows)]
         crate::winservice::stopped();
