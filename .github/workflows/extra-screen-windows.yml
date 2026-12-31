@@ -40,7 +40,7 @@ jobs:
           Get-CimInstance Win32_VideoController | Format-List Name,CurrentHorizontalResolution,CurrentVerticalResolution,CurrentRefreshRate
           Get-NetAdapter | Format-Table -AutoSize
       - name: The parts
-        run: cargo test -p it-ai-agent --bin it-ai --locked -- extrascreen:: h264:: runas:: firewall:: --nocapture
+        run: "cargo test -p it-ai-agent --bin it-ai --locked -- extrascreen:: h264:: runas:: firewall:: --nocapture"
       - name: As an ordinary agent
         if: ${{ !cancelled() }}
         shell: pwsh
