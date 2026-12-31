@@ -31,8 +31,13 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: extra-screen-windows
+          cache-on-failure: true
       - run: cargo build --bin it-ai --locked
-      - run: cargo test -p it-ai-agent --bin it-ai --locked --no-run
+      - name: Build the tests
+        shell: pwsh
+        run: |
+          $t = cargo test -p it-ai-agent --bin it-ai --locked --no-run --message-format json | ConvertFrom-Json | Where-Object { $_.executable -and $_.profile.test } | Select-Object -Last 1
+          "TESTS=$($t.executable)", "IT_AI_XS_EXE=$PWD\target\debug\it-ai.exe" | Add-Content $env:GITHUB_ENV
       - name: Who is signed in
         shell: pwsh
         run: |
@@ -45,17 +50,15 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
-          $t = (Get-ChildItem target\debug\deps\it_ai-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
           $env:HOME = "$env:RUNNER_TEMP\home1"; New-Item -ItemType Directory $env:HOME | Out-Null
-          & $t extrascreen::wintests:: --ignored --nocapture --test-threads 1
+          & $env:TESTS extrascreen::wintests:: --ignored --nocapture --test-threads 1
           exit $LASTEXITCODE
       - name: As a service
         if: ${{ !cancelled() }}
         shell: pwsh
         run: |
-          $t = (Get-ChildItem target\debug\deps\it_ai-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
           $h = "$env:RUNNER_TEMP\home2"; New-Item -ItemType Directory $h | Out-Null
-          "@echo off`r`nset HOME=$h`r`n`"$t`" extrascreen::wintests:: --ignored --nocapture --test-threads 1 > `"$h\out.txt`" 2>&1`r`necho %ERRORLEVEL%> `"$h\code.txt`"" | Set-Content -Encoding ascii "$h\run.cmd"
+          "@echo off`r`nset HOME=$h`r`nset IT_AI_XS_EXE=$env:IT_AI_XS_EXE`r`n`"$env:TESTS`" extrascreen::wintests:: --ignored --nocapture --test-threads 1 > `"$h\out.txt`" 2>&1`r`necho %ERRORLEVEL%> `"$h\code.txt`"" | Set-Content -Encoding ascii "$h\run.cmd"
           schtasks /create /tn xs /tr "$h\run.cmd" /sc once /st 00:00 /ru SYSTEM /rl highest /f
           schtasks /run /tn xs
           for ($i = 0; $i -lt 300 -and -not (Test-Path "$h\code.txt"); $i++) { Start-Sleep 1 }

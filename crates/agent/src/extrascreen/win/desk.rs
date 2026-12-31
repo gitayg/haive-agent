@@ -24,7 +24,7 @@ pub struct Desk {
 fn program() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     #[cfg(test)]
-    let exe = exe.parent().and_then(|p| p.parent()).map(|p| p.join("it-ai.exe")).ok_or(format!("{}", exe.display()))?;
+    let exe = std::env::var_os("IT_AI_XS_EXE").map(PathBuf::from).unwrap_or(exe);
     if !crate::winsession::is_session0() || exe.starts_with(crate::winservice::program_files()) {
         return Ok(exe);
     }
