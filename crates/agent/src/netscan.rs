@@ -16,6 +16,11 @@
 //! in host count and concurrency, and it only makes short TCP connect probes (no raw
 //! packets, nothing written to the target) so it is safe to point at ordinary networks.
 //! It is deliberately conservative on OT: a plain connect probe, hard caps, no payloads.
+//!
+//! On top of finding hosts it resolves a best-effort hostname for each (see `names`): a single
+//! short-timeout, read-only UDP lookup, gated exactly like the active probe — never on a passive
+//! network, and on OT only reverse DNS, whose query goes to the resolver and never to the plant
+//! device. It asks a name; it never sets one.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -23,6 +28,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
+
+mod names;
 
 /// Never probe more than this many hosts in one sweep, whatever the scope says.
 const MAX_HOSTS: usize = 1024;
@@ -39,6 +46,9 @@ const IT_PORTS: &[u16] = &[22, 80, 443, 139, 445, 3389, 8080, 8443, 515, 631, 91
 /// at a time per host and few hosts at once (`Mode`). Passive OT networks get none of it.
 const OT_PORTS: &[u16] = &[80, 443, 102, 502, 44818];
 const OT_PARALLEL: usize = 8;
+/// Per-lookup timeout for a hostname query, and how many hosts are named at once.
+const NAME_TIMEOUT: Duration = Duration::from_millis(500);
+const NAME_PARALLEL: usize = 32;
 
 /// How a network is treated. The classes decide the discovery method, so an operator scopes
 /// each subnet to what is safe for it.
@@ -265,6 +275,10 @@ pub struct Host {
     pub mac: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub vendor: String,
+    /// The name the device answers to (reverse DNS, NetBIOS or mDNS), best-effort. Empty when no
+    /// lookup returned one, or on a passive network where none is attempted.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hostname: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub open_ports: Vec<u16>,
     /// The class of the network it is on: "home", "it" or "ot".
@@ -392,7 +406,7 @@ pub fn discover(scope: &Scope) -> Result<Vec<Host>, String> {
             let vendor = oui_vendor(&mac).unwrap_or("").to_string();
             let public_ip = is_public_v4(*ip);
             let internet_path = !public_ip && online && egress.is_some_and(|c| c.contains(*ip));
-            hosts.push(Host { ip: key, mac, vendor, open_ports: ports.clone(), class: class.as_str().to_string(), active: !ports.is_empty(), mode: mode.as_str(), public_ip, internet_path });
+            hosts.push(Host { ip: key, mac, vendor, hostname: String::new(), open_ports: ports.clone(), class: class.as_str().to_string(), active: !ports.is_empty(), mode: mode.as_str(), public_ip, internet_path });
         }
     }
     // PROFINET DCP layer-2 sweep: the one active OT discovery that is not a TCP connect. It is
@@ -401,7 +415,57 @@ pub fn discover(scope: &Scope) -> Result<Vec<Host>, String> {
     // segment. A device is kept only if the address it reports is itself on one of our own subnets
     // and in that OT scope, so nothing outside admin-authorised OT space is ever emitted.
     profinet_sweep(scope, online, egress, &mut hosts, &mut emitted);
+    // Name every host an active network found. Passive hosts are left unnamed (nothing is sent),
+    // and on OT only reverse DNS is used — `names::resolve` enforces both.
+    resolve_names(&mut hosts);
     Ok(hosts)
+}
+
+/// Fill in `hostname` for the hosts on active (non-passive) networks, with a bounded thread pool
+/// like `probe`. A failed or absent lookup simply leaves the name empty; it never fails the sweep.
+fn resolve_names(hosts: &mut [Host]) {
+    let jobs: Vec<(usize, Ipv4Addr, NetClass, Mode)> = hosts
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| h.mode != Mode::Passive.as_str())
+        .filter_map(|(i, h)| Some((i, h.ip.parse().ok()?, NetClass::parse(&h.class), mode_from_str(h.mode))))
+        .collect();
+    if jobs.is_empty() {
+        return;
+    }
+    let queue = Arc::new(Mutex::new(jobs));
+    let found = Arc::new(Mutex::new(Vec::<(usize, String)>::new()));
+    let workers = NAME_PARALLEL.min(queue.lock().unwrap().len().max(1));
+    let mut handles = Vec::new();
+    for _ in 0..workers {
+        let queue = Arc::clone(&queue);
+        let found = Arc::clone(&found);
+        handles.push(std::thread::spawn(move || loop {
+            let job = { queue.lock().unwrap().pop() };
+            let Some((i, ip, class, mode)) = job else { return };
+            if let Some(name) = names::resolve(ip, class, mode, NAME_TIMEOUT) {
+                found.lock().unwrap().push((i, name));
+            }
+        }));
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+    for (i, name) in Arc::try_unwrap(found).unwrap().into_inner().unwrap() {
+        if let Some(h) = hosts.get_mut(i) {
+            h.hostname = name;
+        }
+    }
+}
+
+/// The `Mode` behind the string a `Host` carries (the inverse of `Mode::as_str`). An unknown
+/// value is treated as passive, so it is never sent a name query.
+fn mode_from_str(s: &str) -> Mode {
+    match s {
+        "map" => Mode::Map,
+        "fingerprint" => Mode::Fingerprint,
+        _ => Mode::Passive,
+    }
 }
 
 /// Run a PROFINET DCP Identify-All on every local interface that sits on an OT segment the admin
@@ -442,6 +506,7 @@ fn profinet_sweep(scope: &Scope, online: bool, egress: Option<Cidr>, hosts: &mut
                 ip: key,
                 mac: d.mac.clone(),
                 vendor,
+                hostname: String::new(),
                 open_ports: Vec::new(),
                 class: NetClass::Ot.as_str().to_string(),
                 active: true,
