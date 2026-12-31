@@ -621,6 +621,9 @@ The hub can ask an agent to map a network (`POST /discover`) and to identify one
 `POST /fingerprint`). Both are for the privileged path only, and the networks and the mode come from the hub's admin:
 `passive` sends nothing, `map` opens connections to a few ports, `fingerprint` also asks each device for its model and
 firmware. An unknown mode counts as passive, and of two entries that cover an address the more careful one counts.
+From 3.66.0 each discovered host carries two exposure flags, computed from the LAN only (never an external scan): `public_ip`
+when its address is globally routable (reachable from the internet directly), and `internet_path` when this agent itself reaches
+the internet and the host shares its subnet (a path out — not air-gapped). The hub turns these into a device badge.
 `fingerprint.rs` only reads: SNMP v1, v2c and v3 (GET, GETNEXT, GETBULK), IPP, ONVIF and device information pages, Siemens S7
 identification (SZL), Modbus 43/14 and EtherNet/IP ListIdentity. It guesses no password beyond the SNMP community
 `public`; logins the hub passes are tried once each, and web passwords only against a digest challenge. The FIPS

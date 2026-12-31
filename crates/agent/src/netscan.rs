@@ -180,6 +180,43 @@ pub fn is_local_ipv4(ip: Ipv4Addr) -> bool {
     local_subnets().iter().any(|c| c.contains(ip))
 }
 
+/// A globally-routable IPv4 address: one the public internet can reach directly, i.e. NOT a
+/// private (RFC 1918), loopback, link-local, carrier-NAT (100.64/10), multicast, broadcast,
+/// documentation or otherwise reserved address. Conservative: anything it is unsure of is
+/// treated as private, so this never raises a false "internet-facing" alarm.
+pub fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !(ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || o[0] == 0                                   // 0.0.0.0/8
+        || o[0] == 100 && (o[1] & 0xc0) == 64          // 100.64/10 carrier-grade NAT
+        || o[0] == 192 && o[1] == 0 && o[2] == 0       // 192.0.0/24 IETF protocol
+        || o[0] == 198 && (o[1] & 0xfe) == 18          // 198.18/15 benchmarking
+        || o[0] >= 224)                                // 224/4 multicast + 240/4 reserved
+}
+
+/// Does this device currently reach the public internet, and on which of its own subnets?
+/// A short TCP connect to two well-known addresses answers the first; the subnet that holds
+/// our primary (internet-bound) source address answers the second. A discovered host that
+/// sits on that same subnet therefore shares this device's path out, so it is NOT air-gapped.
+/// Returns `(online, egress_subnet)`.
+pub fn internet_context() -> (bool, Option<Cidr>) {
+    let online = ["1.1.1.1:443", "8.8.8.8:443"].iter().any(|a| {
+        a.parse::<SocketAddr>()
+            .ok()
+            .is_some_and(|sa| TcpStream::connect_timeout(&sa, Duration::from_millis(900)).is_ok())
+    });
+    let subnet = crate::discovery::local_ip()
+        .parse::<Ipv4Addr>()
+        .ok()
+        .and_then(|ip| local_subnets().into_iter().find(|c| c.contains(ip)));
+    (online, subnet)
+}
+
 /// Whether the current Wi-Fi network satisfies an SSID allow-list. Fail-closed: when the
 /// admin restricts to specific SSIDs but we are not on one of them (wired, or the SSID is
 /// unknown), discovery is refused. An empty allow-list means "no Wi-Fi restriction".
@@ -229,6 +266,13 @@ pub struct Host {
     pub active: bool,
     /// How far its network may be discovered: "passive", "map" or "fingerprint".
     pub mode: &'static str,
+    /// Its address is globally routable: the public internet can reach it directly.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub public_ip: bool,
+    /// This device reaches the internet and the host shares its subnet, so the host has a path
+    /// out too — it is not air-gapped. Never set when `public_ip` is (that is the stronger fact).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub internet_path: bool,
 }
 
 /// One admin-authorised network and how it should be discovered.
@@ -291,6 +335,9 @@ pub fn discover(scope: &Scope) -> Result<Vec<Host>, String> {
         return Err("not on an admin-allowed Wi-Fi network — discovery refused".into());
     }
     let local = local_subnets();
+    // One internet check for the whole sweep: is this device online, and on which subnet does it
+    // get out? A discovered host on that subnet shares the path, so it is not air-gapped.
+    let (online, egress) = internet_context();
     let mut hosts = Vec::new();
     let mut emitted = std::collections::BTreeSet::new();
     // Passive first, then OT, so a host in overlapping scopes is treated the most cautious way.
@@ -335,7 +382,9 @@ pub fn discover(scope: &Scope) -> Result<Vec<Host>, String> {
                 continue;
             }
             let vendor = oui_vendor(&mac).unwrap_or("").to_string();
-            hosts.push(Host { ip: key, mac, vendor, open_ports: ports.clone(), class: class.as_str().to_string(), active: !ports.is_empty(), mode: mode.as_str() });
+            let public_ip = is_public_v4(*ip);
+            let internet_path = !public_ip && online && egress.is_some_and(|c| c.contains(*ip));
+            hosts.push(Host { ip: key, mac, vendor, open_ports: ports.clone(), class: class.as_str().to_string(), active: !ports.is_empty(), mode: mode.as_str(), public_ip, internet_path });
         }
     }
     Ok(hosts)
@@ -643,5 +692,36 @@ mod tests {
         assert_eq!(oui_vendor("b8:27:eb:11:22:33"), Some("Raspberry Pi"));
         assert_eq!(oui_vendor("00:00:00:00:00:00"), None);
         assert_eq!(oui_vendor(""), None);
+    }
+
+    #[test]
+    fn public_ip_tells_routable_from_private_and_reserved() {
+        let pub_ = |s: &str| is_public_v4(s.parse().unwrap());
+        // Globally routable.
+        assert!(pub_("8.8.8.8"));
+        assert!(pub_("1.2.3.4"));
+        assert!(pub_("52.1.2.3"));
+        // Private / not routable — never flagged as internet-facing.
+        for p in ["10.0.0.5", "192.168.1.1", "172.16.9.9", "127.0.0.1", "169.254.1.1", "100.64.0.1", "0.0.0.0", "224.0.0.1", "255.255.255.255", "198.51.100.7", "198.18.0.1"] {
+            assert!(!pub_(p), "{p} must not count as public");
+        }
+    }
+
+    #[test]
+    fn internet_path_only_on_the_egress_subnet_when_online() {
+        let net = Cidr::parse("192.168.1.0/24").unwrap();
+        let on = |online: bool, egress: Option<Cidr>, ip: &str| {
+            let ip: Ipv4Addr = ip.parse().unwrap();
+            let public = is_public_v4(ip);
+            !public && online && egress.is_some_and(|c| c.contains(ip))
+        };
+        // Online, same subnet as the way out → shares the path (not air-gapped).
+        assert!(on(true, Some(net), "192.168.1.50"));
+        // Online but on a different, isolated subnet → no path shown.
+        assert!(!on(true, Some(net), "10.9.0.5"));
+        // Offline device → nothing shares a path it does not have.
+        assert!(!on(false, Some(net), "192.168.1.50"));
+        // A public address is reported by public_ip, not by internet_path.
+        assert!(!on(true, Some(net), "8.8.8.8"));
     }
 }
