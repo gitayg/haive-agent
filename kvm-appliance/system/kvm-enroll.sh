@@ -1,5 +1,5 @@
 #!/bin/bash
-# Enroll this appliance with a hub: `sudo kvm-enroll https://hub.example.com [name]` asks for the
+# Enroll this appliance with a hub: `kvm-enroll https://hub.example.com [name]` asks for the
 # enrollment token (dashboard: Register a device). The board then shows up as a device of the
 # account the token belongs to, with a KVM badge.
 #

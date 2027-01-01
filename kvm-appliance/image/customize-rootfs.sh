@@ -53,40 +53,34 @@ else
   l=""; for o in $OVERLAYS; do l="$l device-tree/rockchip/overlay/$o"; done
   echo "U_BOOT_FDT_OVERLAYS=\"${l# }\"" >> /etc/default/u-boot
 fi
+# Someone with a keyboard must not get a shell from the boot menu (its rescue entry), nor from a boot
+# that fails: then the board restarts.
+printf 'U_BOOT_ALTERNATIVES="default"\nU_BOOT_PROMPT="0"\n' >> /etc/default/u-boot
+LOCK_ARGS="panic=10 systemd.getty_auto=0"
+if [ -f /etc/kernel/cmdline ]; then sed -i "1s/\$/ $LOCK_ARGS/" /etc/kernel/cmdline
+else echo "U_BOOT_PARAMETERS=\"$(sed -n 's/^\s*append root=[^ ]* //p' /boot/extlinux/extlinux.conf | head -n1) $LOCK_ARGS\"" >> /etc/default/u-boot; fi
 u-boot-update
 cat /boot/extlinux/extlinux.conf
 
-# --- accounts: one, `moorai`, kept password-locked; admin is via the hub-enrolled agent or an
-# operator-provisioned SSH key, never a network password. The web console access code is a
-# SEPARATE secret (the gateway token) and is never the OS login password. ---
-useradd -m -s /bin/bash -G sudo,video moorai
-passwd -l moorai
+# --- no accounts: nobody signs in, on the board or over the network (system/kvm-lock.sh) ---
 if [ "$FAMILY" = radxa ]; then
-  # The first start makes radxa/radxa and rock/rock, and turns SSH off.
+  # The first start makes radxa/radxa and rock/rock, and turns SSH on or off.
   sed -i -E '/^\s*(add_user|user_append_group)\b/d; /^\s*disable_service ssh/d; /^\s*if headless enable_service ssh/d' /mnt/setup/before.txt
+  cat /mnt/setup/before.txt
 else
-  # cloud-init: no default users; SSH password auth off (keys only).
+  # cloud-init: no default user. Nothing about SSH, which would make it start the SSH server.
   cat > /mnt/setup/user-data <<'EOF'
 #cloud-config
-# The board's account is "moorai" (password-locked). SSH password login is disabled; use keys.
+# This board has no accounts: it is managed from its hub.
 users: []
-ssh_pwauth: false
 EOF
 fi
-systemctl enable ssh.service || systemctl enable ssh.socket
-# Harden sshd: no password logins (keys only) and no direct root login. The web console access
-# code is not an OS credential, so it can never be used to SSH in even if it leaks.
-install -d -m0755 /etc/ssh/sshd_config.d
-cat > /etc/ssh/sshd_config.d/10-kvm-hardening.conf <<'EOF'
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PermitRootLogin prohibit-password
-EOF
+/opt/kvm/system/kvm-lock.sh
 
 # --- services ---
-systemctl enable kvm-gadget.service kvm-gateway.service kvm-firstboot.service kvm-enroll.service
+systemctl enable kvm-gadget.service kvm-gateway.service kvm-firstboot.service kvm-enroll.service kvm-notice.service
 /usr/local/bin/it-ai --version
-ln -sf /opt/kvm/system/kvm-enroll.sh /usr/local/bin/kvm-enroll
+for c in kvm-enroll kvm-ssh kvm-lock; do ln -sf "/opt/kvm/system/$c.sh" "/usr/local/bin/$c"; done
 chmod 600 /etc/kvm/gateway.env
 cp /opt/kvm/image/setup-readme.txt /mnt/setup/MOORAI.TXT
 
@@ -94,20 +88,7 @@ cp /opt/kvm/image/setup-readme.txt /mnt/setup/MOORAI.TXT
 # boards flashed from one image must not share it (nor their SSH host keys).
 truncate -s 0 /etc/machine-id
 rm -f /var/lib/dbus/machine-id /etc/ssh/ssh_host_*
-cat > /etc/systemd/system/kvm-hostkeys.service <<'EOF'
-[Unit]
-Description=SSH host keys of this board
-Before=ssh.service ssh.socket
-ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/ssh-keygen -A
-
-[Install]
-WantedBy=multi-user.target
-EOF
-systemctl enable kvm-hostkeys.service
+# (kvm-ssh makes the host keys when it is used.)
 
 # --- hostname ---
 echo "moorai-kvm" > /etc/hostname

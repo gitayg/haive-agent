@@ -35,7 +35,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            parted gdisk dosfstools e2fsprogs zerofree device-tree-compiler rsync xz-utils curl util-linux openssl
+            parted gdisk dosfstools e2fsprogs zerofree device-tree-compiler rsync xz-utils curl util-linux openssl systemd-container
 
       - name: Build the image
         env:

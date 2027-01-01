@@ -1,0 +1,13 @@
+[Unit]
+Description=Say on a connected screen that this board is managed from the hub
+After=kvm-firstboot.service systemd-vconsole-setup.service
+ConditionPathExists=/dev/tty1
+
+[Service]
+# idle: after the start's own messages.
+Type=idle
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'printf "\\033c\\n  MoorAI KVM\\n\\n  This board is managed from its hub. There is no sign-in here.\\n" > /dev/tty1'
+
+[Install]
+WantedBy=multi-user.target

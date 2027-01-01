@@ -21,10 +21,21 @@ else no "the overlays do not apply to $DTB"; fi
 rm -f "$t"
 
 for f in usr/bin/ustreamer usr/local/bin/it-ai opt/kvm/gateway/venv/bin/python usr/bin/mtype usr/sbin/sshd; do [ -e "$R/$f" ] || [ -L "$R/$f" ] || no "/$f is missing"; done
-for s in kvm-gadget kvm-gateway kvm-firstboot kvm-enroll; do [ -L "$R/etc/systemd/system/multi-user.target.wants/$s.service" ] || no "$s.service is not enabled"; done
+for s in kvm-gadget kvm-gateway kvm-firstboot kvm-enroll kvm-notice; do [ -L "$R/etc/systemd/system/multi-user.target.wants/$s.service" ] || no "$s.service is not enabled"; done
 [ ! -s "$R/etc/machine-id" ] || no "it has a machine id: every board would be the same device"
 ! ls "$R"/etc/ssh/ssh_host_*_key >/dev/null 2>&1 || no "it has SSH host keys"
 # No password that is the same on every board.
 if awk -F: '$2 !~ /^[!*]/ {print $1; f=1} END {exit !f}' "$R/etc/shadow"; then no "an account above has a password or none at all"; fi
 ! grep -nE '^\s*(add_user|password:)|^\s*chpasswd:' "$R"/mnt/setup/before.txt "$R"/mnt/setup/user-data 2>/dev/null || no "the first start would set a known password"
+# Locked: no account, no sign-in, no SSH, no way to a shell from the boot menu or a failed boot.
+if awk -F: '($3 >= 1000 && $3 < 65000) || ($3 == 0 && $1 != "root") {print $1; f=1} END {exit !f}' "$R/etc/passwd"; then no "it has the accounts above"; fi
+for u in getty.target getty@.service autovt@.service serial-getty@.service debug-shell.service ctrl-alt-del.target ssh.service ssh.socket; do
+  [ "$(readlink "$R/etc/systemd/system/$u")" = /dev/null ] || no "$u is not masked"
+done
+[ -z "$(find "$R/etc/systemd/system" -path '*.wants/*' \( -name '*getty*' -o -name 'ssh*' -o -name 'kvm-ssh*' \))" ] || no "a sign-in or SSH starts by itself"
+[ -z "$(find "$R/root/.ssh" "$R/home" -name authorized_keys -size +0 2>/dev/null)" ] || no "it has SSH keys"
+! grep -rn SULOGIN_FORCE "$R/etc/systemd" || no "a rescue shell without a password"
+! grep -nE '^\s*append.*(single|rescue|emergency)' "$c" || no "the boot menu has a rescue entry"
+grep -qE '^\s*prompt 0' "$c" || no "the boot menu waits for a key"
+grep -E '^\s*append' "$c" | grep -q 'panic=10 systemd.getty_auto=0' || no "a failed boot would end in a shell"
 [ "$bad" = 0 ] && echo "check-image: $BOARD ok" || exit 1

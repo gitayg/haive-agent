@@ -1,0 +1,10 @@
+[Unit]
+Description=SSH for one key, opened with kvm-ssh (never by itself)
+ConditionPathExists=/run/kvm/ssh/key
+
+[Service]
+RuntimeDirectory=sshd
+ExecStartPre=/usr/bin/ssh-keygen -A
+ExecStart=/usr/sbin/sshd -D -e -f /opt/kvm/system/sshd_config
+ExecStopPost=/opt/kvm/system/kvm-ssh.sh cleanup
+RuntimeMaxSec=8h

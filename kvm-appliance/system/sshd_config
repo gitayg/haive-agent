@@ -1,0 +1,12 @@
+# The SSH server kvm-ssh starts. The system's own (/etc/ssh/sshd_config) is masked.
+Port 22
+AllowUsers root
+PermitRootLogin prohibit-password
+AuthorizedKeysFile /run/kvm/ssh/key
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM yes
+AllowAgentForwarding no
+AllowTcpForwarding no
+X11Forwarding no

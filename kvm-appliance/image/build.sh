@@ -22,7 +22,7 @@ GROW_MB="${GROW_MB:-1500}"
 
 mkdir -p "$WORK"; cd "$WORK"
 need() { command -v "$1" >/dev/null || { echo "missing tool: $1" >&2; exit 1; }; }
-for t in openssl xz losetup parted sgdisk e2fsck resize2fs rsync curl partprobe zerofree fdtoverlay fdtget; do need "$t"; done
+for t in openssl xz losetup parted sgdisk e2fsck resize2fs rsync curl partprobe zerofree fdtoverlay fdtget systemd-nspawn; do need "$t"; done
 QEMU=""
 [ "$(uname -m)" = aarch64 ] || { need qemu-aarch64-static; QEMU="$(command -v qemu-aarch64-static)"; }
 
@@ -74,6 +74,7 @@ chroot "$MNT" /bin/bash /opt/kvm/image/customize-rootfs.sh
 rm -f "$MNT/usr/sbin/policy-rc.d" "$MNT/etc/resolv.conf" "$MNT/usr/bin/qemu-aarch64-static"
 mv "$MNT/etc/resolv.conf.image" "$MNT/etc/resolv.conf" 2>/dev/null || true
 bash "$HERE/check-image.sh" "$MNT"
+bash "$HERE/boot-test.sh" "$MNT"
 
 # --- teardown + compress ---
 sync

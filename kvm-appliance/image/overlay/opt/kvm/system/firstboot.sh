@@ -4,12 +4,10 @@
 #
 # moorai-kvm.txt has KEY=value lines (the hub makes it): KVM_HUB_URL, KVM_ENROLL_TOKEN,
 # KVM_CONNECTOR_NAME, KVM_AUTH_TOKEN. It is deleted once read, as it holds an enrollment token.
-# The access code (KVM_AUTH_TOKEN) opens the web console ONLY. It is NOT an OS credential: the
-# `moorai` account stays password-locked and SSH is keys-only, so a leaked console code can never
-# be used to log in or gain root.
+# The access code (KVM_AUTH_TOKEN) opens the web console and nothing else: the board has no account
+# to sign in to, and SSH is off (kvm-lock.sh).
 set -euo pipefail
 ENVF="${KVM_ENV_FILE:-/etc/kvm/gateway.env}"
-USER_NAME="${KVM_USER:-moorai}"
 mkdir -p "${KVM_STATE:-/var/lib/kvm}"/{media,share}
 chmod 600 "$ENVF"
 
@@ -54,12 +52,9 @@ if ! grep -qE '^KVM_AUTH_TOKEN=.+' "$ENVF"; then
   put KVM_AUTH_TOKEN "$code"
   echo "firstboot: made a web console access code"
   # First provisioning only: nobody has seen it yet, so leave the WEB CONSOLE code where the
-  # card's owner can read it, then have them delete the file. It is not an OS/root credential
-  # (the account is locked and SSH is keys-only), so a stolen card yields at most console access.
-  [ -z "$setup" ] || printf 'HaiveKVM web console access code:\r\n%s\r\n\r\nThis opens the web console only (it is NOT an SSH/OS password).\r\nDelete this file once you have noted the code.\r\n' "$code" > "$setup/kvm-access.txt"
+  # card's owner can read it, then have them delete the file.
+  [ -z "$setup" ] || printf 'HaiveKVM web console access code:\r\n%s\r\n\r\nThis opens the web console only. The board itself has no sign-in.\r\nDelete this file once you have noted the code.\r\n' "$code" > "$setup/kvm-access.txt"
 fi
-# The `moorai` account stays password-locked (set in the image); the web console code is never
-# used as an OS password, so there is nothing to chpasswd here.
 
 # Self-signed TLS cert for the web console, so the access token and all HID/video/media control
 # are encrypted on the wire rather than sent in cleartext. Generated once; key kept owner-only.

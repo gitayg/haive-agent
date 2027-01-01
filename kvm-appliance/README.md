@@ -11,7 +11,8 @@ agent. The board enrolls with the hub like any device.
 | Orange Pi 5 | a USB HDMI capture stick: this board has no HDMI input |
 
 > **Not yet tried on hardware.** Every image is checked when it is built (`image/check-image.sh`: HDMI input on, USB-C as a
-> device, services enabled, no shared passwords or keys), but the first start on each board is still to be confirmed.
+> device, services enabled, locked, no shared passwords or keys) and its system is started once in a container
+> (`image/boot-test.sh`), but the first start on each board is still to be confirmed.
 
 ## How it works
 
@@ -43,10 +44,10 @@ agent. The board enrolls with the hub like any device.
 ## Layout
 
 ```
-system/      usb-gadget.sh, usb-net.sh, wait-capture.sh, kvm-enroll.sh, *.service
+system/      usb-gadget.sh, usb-net.sh, wait-capture.sh, kvm-enroll.sh, kvm-lock.sh, kvm-ssh.sh, *.service
 gateway/     Python aiohttp gateway (kvmgw/: hid, media, video, server)
 web/         browser UI (index.html, app.js, style.css)
-image/       boards/, build.sh, customize-rootfs.sh, check-image.sh, packages.txt, overlay/
+image/       boards/, build.sh, customize-rootfs.sh, check-image.sh, boot-test.sh, packages.txt, overlay/
 ```
 
 ## Set up a board
@@ -62,9 +63,31 @@ The hub has the image and the guide: **Add device**, then **Set up a KVM board**
    supply (ROCK 5T: a 9 to 20 V adapter on the DC socket; it is not powered over USB-C).
 4. Start it. Within a few minutes it is in the inventory with a KVM badge and **Open KVM console**.
 
-The settings file is read once and deleted, as it holds an enrollment token. Its access code opens the console and is the
-password of the board's only account, `moorai` (SSH). Without a settings file the board makes a code itself and writes it to
-that drive as `kvm-access.txt`; enroll it later with the file, or on the board with `sudo kvm-enroll https://hub.example.com name`.
+The settings file is read once and deleted, as it holds an enrollment token. Its access code opens the console and nothing
+else. Without a settings file the board makes a code itself and writes it to that drive as `kvm-access.txt`; enroll it later
+with the file.
+
+## The board is locked (1.1.0)
+
+It is an appliance, managed from the hub. Someone standing at it can do nothing with a screen and a keyboard: there is no
+sign-in on the screen or a serial port, no rescue entry in the boot menu, no shell when a start fails (the board restarts),
+and Ctrl-Alt-Del and the power key do nothing. A connected screen says so. The board has no user accounts and no passwords,
+and SSH is off.
+
+- **SSH for a while**: in the hub's terminal on the board, `kvm-ssh on 'ssh-ed25519 AAAA… me'`, then `ssh root@<board>`. Only
+  that key gets in. It ends with `kvm-ssh off`, after 8 hours, or when the board restarts.
+- **The board cannot reach its hub** (new hub address, lost enrollment): put the card in a computer and copy a new
+  `moorai-kvm.txt` onto its small drive, as at set-up. If that does not help, write the image again.
+- **What it does not stop**: someone who takes the card out can read and change it, and a serial cable on the board's debug
+  pins reaches the boot loader. Lock the board away where that matters.
+- **Boards made from 1.0.0** have an account `moorai` whose password is the console's access code, with `sudo`, on SSH and on
+  a connected keyboard. Write the new image, or lock them from the hub's terminal:
+
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/gitayg/haive-agent/kvm-v1.1.0/kvm-appliance/system/kvm-lock.sh | sudo bash
+  ```
+
+  This does not take the rescue entry out of the boot menu, and there is no `kvm-ssh` on them.
 
 Network discovery through the board is for the hub's admins. That is a rule of the hub: whoever can run commands on the
 board can still reach the networks it is in, so give the board an owner accordingly.
