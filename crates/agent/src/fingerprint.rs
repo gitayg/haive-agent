@@ -202,6 +202,12 @@ fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins, maker: &str) -> Found {
     if has(502) {
         step("asking its model over Modbus");
         ot::modbus(ip, 502, &mut f);
+        // Schneider's UMAS rides Modbus/TCP; run it only for a device already identified as
+        // Schneider (by the Modbus vendor or the hardware-address maker), never at large.
+        if ot::is_schneider(&f.maker) || ot::is_schneider(maker) {
+            step("reading Schneider UMAS");
+            ot::umas(ip, 502, &mut f);
+        }
     }
     if has(44818) {
         step("asking its model over EtherNet/IP");

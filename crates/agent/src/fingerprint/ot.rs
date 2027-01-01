@@ -81,13 +81,76 @@ fn s7_records(r: &[u8]) -> (String, String) {
     (order, fw)
 }
 
-/// Modbus function 43/14, basic identification: vendor, product code, revision.
+/// Modbus function 43/14, Read Device Identification: vendor, product code and revision (the
+/// basic objects), then product name, model name and the user-assigned application name (the
+/// regular objects) where the device offers them.
 pub fn modbus(ip: Ipv4Addr, port: u16, f: &mut Found) {
-    let Some(mut s) = tcp(ip, port) else { return };
-    let Some(r) = ask(&mut s, &[0, 1, 0, 0, 0, 5, 0xff, 0x2b, 0x0e, 1, 0]) else { return };
-    let o = modbus_objects(&r);
+    // Basic read (conformity 1) from object 0: 0 VendorName, 1 ProductCode, 2 Revision.
+    let mut o = modbus_id(ip, port, 1, 0);
+    if o.is_empty() {
+        return;
+    }
+    // Regular read (conformity 2) from object 3: 3 VendorUrl, 4 ProductName, 5 ModelName,
+    // 6 UserApplicationName. Run on a fresh connection (OT gear takes one at a time); an
+    // exception or silence just leaves these objects out.
+    for kv in modbus_id(ip, port, 2, 3) {
+        if !o.iter().any(|x| x.0 == kv.0) {
+            o.push(kv);
+        }
+    }
     let get = |i: u8| o.iter().find(|x| x.0 == i).map_or("", |x| x.1.as_str());
-    f.add("modbus", get(0), get(1), get(2));
+    // ModelName (5) is the cleanest model, then ProductName (4), then the bare ProductCode (1).
+    f.add("modbus", get(0), prefer(&o, &[5, 4, 1]), get(2));
+    // The operator-assigned application/station name, where nothing more specific named the device.
+    let app = get(6);
+    if f.name.is_empty() && !app.is_empty() {
+        f.name = super::tidy(app);
+    }
+}
+
+/// One Read-Device-Identification request (conformity `code`, starting at object `start`).
+fn modbus_id(ip: Ipv4Addr, port: u16, code: u8, start: u8) -> Vec<(u8, String)> {
+    let Some(mut s) = tcp(ip, port) else { return vec![] };
+    let Some(r) = ask(&mut s, &[0, 1, 0, 0, 0, 5, 0xff, 0x2b, 0x0e, code, start]) else { return vec![] };
+    modbus_objects(&r)
+}
+
+/// The first non-empty object value among `ids`, in order.
+fn prefer<'a>(o: &'a [(u8, String)], ids: &[u8]) -> &'a str {
+    ids.iter().find_map(|&i| o.iter().find(|x| x.0 == i).filter(|x| !x.1.is_empty())).map_or("", |x| x.1.as_str())
+}
+
+/// Whether an OUI-registry or Modbus vendor name is Schneider's, under any of its brands.
+pub fn is_schneider(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ["schneider", "telemecanique", "modicon", "square d"].iter().any(|k| n.contains(k))
+}
+
+/// Schneider UMAS over Modbus/TCP (function 0x5A), READ_PLC_INFO: an unauthenticated read that
+/// both confirms a Schneider controller and is, by answering with no reservation or password, a
+/// finding in itself — the program can be read, and with a reservation stopped or changed. Run
+/// only once the device already looks like Schneider, never against an arbitrary Modbus device.
+pub fn umas(ip: Ipv4Addr, port: u16, f: &mut Found) {
+    let Some(mut s) = tcp(ip, port) else { return };
+    // MBAP (unit 0xff) + 0x5A (UMAS) + pairing key 0x00 + UMAS function 0x02 (READ_PLC_INFO).
+    let Some(r) = ask(&mut s, &[0, 1, 0, 0, 0, 4, 0xff, 0x5a, 0x00, 0x02]) else { return };
+    // A UMAS reply echoes function 0x5A in the PDU (offset 7); a Modbus exception would be 0xDA.
+    if r.get(7) != Some(&0x5a) {
+        return;
+    }
+    if f.maker.is_empty() {
+        f.add("umas", "Schneider Electric", "", "");
+    } else if !f.sources.contains(&"umas") {
+        f.sources.push("umas");
+    }
+    f.weak(
+        "umas-open",
+        "high",
+        "The controller answers Schneider's UMAS protocol on Modbus/TCP with no reservation or password: anyone on the network can read its program, and by taking a reservation could stop or change it. Set an application password and limit who can reach Modbus/TCP (port 502).".into(),
+    );
+    // Model and firmware are not parsed from UMAS here: the field layout is device-specific and
+    // needs a real capture to read safely. Modbus Read-Device-Identification is the authoritative
+    // source for those; UMAS adds the confirmation and the finding.
 }
 
 fn modbus_objects(r: &[u8]) -> Vec<(u8, String)> {
@@ -212,6 +275,45 @@ pub mod tests {
         }
         r
     }
+    /// A regular (conformity 2) RDI answer carrying product name, model name and the
+    /// user-assigned application name (objects 4, 5, 6).
+    pub fn modbus_answer_ext() -> Vec<u8> {
+        let mut r = vec![0, 1, 0, 0, 0, 0, 0xff, 0x2b, 0x0e, 2, 1, 0, 0, 3];
+        for (i, v) in [(4u8, "Modicon M340"), (5, "BMXP342020"), (6, "Line7_Packer")] {
+            r.extend([i, v.len() as u8]);
+            r.extend(v.as_bytes());
+        }
+        r
+    }
+
+    #[test]
+    fn reads_extended_modbus_identity() {
+        let o = modbus_objects(&modbus_answer_ext());
+        let get = |i: u8| o.iter().find(|x| x.0 == i).map_or("", |x| x.1.as_str());
+        assert_eq!(get(4), "Modicon M340");
+        assert_eq!(get(5), "BMXP342020");
+        assert_eq!(get(6), "Line7_Packer");
+    }
+
+    #[test]
+    fn model_prefers_model_name_then_product_name_then_code() {
+        let o = modbus_objects(&modbus_answer_ext());
+        assert_eq!(prefer(&o, &[5, 4, 1]), "BMXP342020"); // ModelName wins
+        assert_eq!(prefer(&o, &[1, 4, 5]), "Modicon M340"); // ProductName when no code present
+        assert_eq!(prefer(&o, &[99]), ""); // nothing matches
+    }
+
+    #[test]
+    fn schneider_is_recognised_by_any_brand_name() {
+        assert!(is_schneider("Schneider Automation")); // the IEEE name for OUI 00:00:54
+        assert!(is_schneider("schneider electric"));
+        assert!(is_schneider("Telemecanique"));
+        assert!(is_schneider("Modicon"));
+        assert!(is_schneider("Square D"));
+        assert!(!is_schneider("Siemens AG"));
+        assert!(!is_schneider(""));
+    }
+
     pub fn enip_answer() -> Vec<u8> {
         let name = b"1756-L83E/B";
         let mut r = vec![0; 63];
