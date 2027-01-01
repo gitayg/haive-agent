@@ -78,8 +78,9 @@ and SSH is off.
   that key gets in. It ends with `kvm-ssh off`, after 8 hours, or when the board restarts.
 - **The board cannot reach its hub** (new hub address, lost enrollment): put the card in a computer and copy a new
   `moorai-kvm.txt` onto its small drive, as at set-up. If that does not help, write the image again.
-- **What it does not stop**: someone who takes the card out can read and change it, and a serial cable on the board's debug
-  pins reaches the boot loader. Lock the board away where that matters.
+- **What it does not stop**: someone who takes the card out can read and change it, or start the board from a card of their
+  own; and the boot loader, before the system starts, answers a serial cable on the debug pins. Whether it also answers a USB
+  keyboard is to be tried on each board. Lock the board away where that matters.
 - **Boards made from 1.0.0** have an account `moorai` whose password is the console's access code, with `sudo`, on SSH and on
   a connected keyboard. Write the new image, or lock them from the hub's terminal:
 

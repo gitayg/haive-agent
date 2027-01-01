@@ -21,6 +21,6 @@ EOF
 ln -s ../selftest.service "$S/multi-user.target.wants/selftest.service"
 # There is no network in there to wait for.
 for u in systemd-networkd-wait-online.service NetworkManager-wait-online.service; do ln -sfn /dev/null "$S/$u"; done
-timeout -k 10 300 systemd-nspawn --quiet --boot --directory "$T/root" --register=no --timezone=off --resolv-conf=off --private-network --machine=kvmtest < /dev/null > "$T/console" 2>&1 || true
+timeout -k 10 300 systemd-nspawn --quiet --boot --directory "$T/root" --register=no --keep-unit --timezone=off --resolv-conf=off --private-network --machine=kvmtest < /dev/null > "$T/console" 2>&1 || true
 cat "$T/root/selftest.txt" || true
 if ! tail -n1 "$T/root/selftest.txt" 2>/dev/null | grep -qx 'selftest: ok'; then tail -n 80 "$T/console"; echo "boot-test: FAILED" >&2; exit 1; fi

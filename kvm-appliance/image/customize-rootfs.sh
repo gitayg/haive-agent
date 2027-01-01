@@ -55,7 +55,9 @@ else
 fi
 # Someone with a keyboard must not get a shell from the boot menu (its rescue entry), nor from a boot
 # that fails: then the board restarts.
-printf 'U_BOOT_ALTERNATIVES="default"\nU_BOOT_PROMPT="0"\n' >> /etc/default/u-boot
+echo 'U_BOOT_ALTERNATIVES="default"' >> /etc/default/u-boot
+# The tool has no setting for this one: `prompt 1` waits for good once a key is pressed.
+sed -i -E 's/^(\s*)prompt 1\b/\1prompt 0/' "$(command -v u-boot-update)"
 LOCK_ARGS="panic=10 systemd.getty_auto=0"
 if [ -f /etc/kernel/cmdline ]; then sed -i "1s/\$/ $LOCK_ARGS/" /etc/kernel/cmdline
 else echo "U_BOOT_PARAMETERS=\"$(sed -n 's/^\s*append root=[^ ]* //p' /boot/extlinux/extlinux.conf | head -n1) $LOCK_ARGS\"" >> /etc/default/u-boot; fi
