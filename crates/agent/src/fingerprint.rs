@@ -27,6 +27,7 @@ mod pnio_cm;
 pub(crate) mod profinet;
 mod switch;
 mod web;
+mod winfp;
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -41,7 +42,7 @@ use it_ai_crypto::usm::{Auth, Priv};
 
 const CONNECT: Duration = Duration::from_millis(500);
 const READ: Duration = Duration::from_millis(1500);
-const PORTS: &[u16] = &[21, 22, 23, 80, 443, 502, 102, 554, 631, 5000, 8000, 8080, 8443, 44818, 135, 4840];
+const PORTS: &[u16] = &[21, 22, 23, 80, 443, 502, 102, 554, 631, 5000, 8000, 8080, 8443, 44818, 135, 4840, 139, 445, 3389, 5985, 5986, 16992, 16993];
 const OT_PORTS: &[u16] = &[23, 80, 102, 443, 502, 44818, 135, 4840];
 
 #[derive(Default, Debug, Clone)]
@@ -232,6 +233,35 @@ fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins, maker: &str) -> Found {
     if has(631) && !f.complete() {
         step("asking its model and firmware as a printer (IPP)");
         web::ipp(ip, 631, &mut f);
+    }
+
+    // Windows / file-share management ports. Not for OT gear, whose 102/502/… are handled above.
+    if !ot {
+        if has(139) || has(445) {
+            step("reading the NetBIOS name");
+            winfp::netbios(ip, &mut f);
+        }
+        if has(16992) {
+            step("checking Intel AMT");
+            winfp::amt(ip, 16992, &mut f);
+        }
+        if has(16993) {
+            step("checking Intel AMT over TLS");
+            winfp::amt_tls(ip, &mut f);
+        }
+        if has(5985) {
+            step("checking WinRM");
+            winfp::winrm(ip, 5985, &mut f);
+        }
+        if has(3389) {
+            step("checking Remote Desktop");
+            winfp::rdp(ip, &mut f);
+        }
+        // WinRM-over-HTTPS carries the host name in its certificate when nothing else gave one.
+        if has(5986) && f.name.is_empty() {
+            step("reading the WinRM certificate name");
+            winfp::tls_cn(ip, 5986, &mut f, "Windows (WinRM / WS-Management)");
+        }
     }
 
     if has(23) {
