@@ -15,6 +15,8 @@ use std::process::exit;
 mod approval;
 mod gov;
 mod jobs;
+mod live;
+mod setup;
 mod shell;
 mod socks;
 mod viewer;
@@ -25,14 +27,14 @@ use it_ai_direct::reply::{self, Wait};
 use it_ai_direct::{Controller, Op};
 use reqwest::Client;
 
-const VERSION: &str = if it_ai_crypto::FIPS { "2.8.0\nfips: true" } else { "2.8.0" };
+const VERSION: &str = if it_ai_crypto::FIPS { "2.9.0\nfips: true" } else { "2.9.0" };
 
 #[derive(Parser)]
 #[command(name = "itai", version = VERSION,
     about = "Drive a IT-AI device from the Mac (resolved by hub name).")]
 struct Cli {
-    /// hub URL
-    #[arg(long, env = "HAIVE_HUB", default_value = "http://localhost:8770")]
+    /// hub URL (else the one `itai login` saved)
+    #[arg(long, env = "HAIVE_HUB", default_value = "")]
     hub: String,
     /// token for the hub's /m API (matches the hub's MCP_TOKEN)
     #[arg(long, env = "HIVE_MCP_TOKEN", default_value = "")]
@@ -60,6 +62,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// save the hub's address and your token, and let the dashboard open live screens in itai
+    Login {
+        /// the hub's address, as https://hub.example.com
+        hub: String,
+    },
+    /// forget what login saved
+    Logout,
+    /// open an itai:// link (the dashboard's "Open in itai" does this)
+    #[command(hide = true)]
+    Open { link: String },
     /// list registered devices
     List,
     /// run a command on a device
@@ -85,9 +97,13 @@ enum Cmd {
         #[arg(long)]
         relay: bool,
     },
-    /// watch a device's screen, end to end (never through the hub relay), in a local page
+    /// see a device's screen and use its mouse, keyboard and clipboard, end to end: the hub cannot see
+    /// it. Opens in the local browser
     Screen {
         device: String,
+        /// only look: no mouse, keyboard or clipboard
+        #[arg(long)]
+        view_only: bool,
         #[command(flatten)]
         view: ViewArgs,
     },
@@ -180,7 +196,7 @@ enum Cmd {
 
 #[derive(clap::Args)]
 struct ViewArgs {
-    /// frames per second to ask for (0.1–15)
+    /// snapshots per second to ask for (0.1–15): the camera, or a screen that has no live view
     #[arg(long, default_value_t = 4.0)]
     fps: f64,
     /// local port for the page (default: any free one)
@@ -408,6 +424,13 @@ async fn main() {
     it_ai_crypto::startup_gate();
     it_ai_direct::install_crypto_provider();
     let cli = Cli::parse();
+    let mut cli = cli;
+    match &cli.cmd {
+        Cmd::Login { hub } => setup::done(setup::login(hub, &cli.mtok, &cli.owner, build_client(&cli.cafile)).await),
+        Cmd::Logout => setup::done(setup::logout()),
+        _ => {}
+    }
+    setup::fill(&mut cli.hub, &mut cli.mtok, &mut cli.owner);
     let hub = it_ai_direct::hc1::hub_url(&cli.hub, "cli", cli.cafile.as_deref()).unwrap_or_else(|e| {
         eprintln!("itai: {e}");
         std::process::exit(1)
@@ -417,6 +440,8 @@ async fn main() {
         .with_gov_wait(std::time::Duration::from_secs(cli.wait.unwrap_or(60)));
     let o = Opts { wait: Wait::secs(cli.wait.unwrap_or(60)), dry_run: cli.dry_run };
     let result = match &cli.cmd {
+        Cmd::Login { .. } | Cmd::Logout => Ok(()),
+        Cmd::Open { link } => setup::open(&ctl, link).await,
         Cmd::List => cmd_list(&ctl).await,
         Cmd::Approval { id } => match approval::check(&ctl, id, Wait::secs(cli.wait.unwrap_or(0)), &mut std::io::stderr()).await {
             Ok(Step::Stop { text, code }) => approval::stop(&text, code),
@@ -469,8 +494,8 @@ async fn main() {
             Ok(t) => socks::run(&ctl, &t, device, *port, *minutes, *relay, Opts { wait: Wait::secs(cli.wait.unwrap_or(300)), ..o }).await,
             Err(e) => Err(e.into()),
         },
-        Cmd::Screen { device, view } => match ctl.resolve(device).await {
-            Ok(t) => viewer::run(&ctl, &t, viewer::Source::Screen, view.opts()).await,
+        Cmd::Screen { device, view_only, view } => match ctl.resolve(device).await {
+            Ok(t) => live::screen(&ctl, &t, device, live::Opts { port: view.port, open: !view.no_open, view_only: *view_only, page_first: false }, view.opts()).await,
             Err(e) => Err(e.into()),
         },
         Cmd::Camera { device, index, view } => match ctl.resolve(device).await {

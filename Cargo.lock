@@ -2975,6 +2975,7 @@ name = "it-ai-cli"
 version = "3.75.0"
 dependencies = [
  "clap",
+ "futures-util",
  "it-ai-crypto",
  "it-ai-direct",
  "it-ai-gov",

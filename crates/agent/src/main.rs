@@ -30,6 +30,7 @@ mod isolate;
 mod netscan;
 mod identify;
 mod doing;
+mod live;
 mod machine;
 mod fingerprint;
 mod snmp;

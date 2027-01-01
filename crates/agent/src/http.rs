@@ -602,6 +602,7 @@ fn privileged_path(path: &str) -> bool {
             | "/frame"
             | "/screen"
             | "/screen/rtc"
+            | "/screen/live"
             | "/displays"
             | "/logsearch"
             | "/isolate"
@@ -754,14 +755,16 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         }
     }
     let lan_direct = !is_local && !cfg.direct_token.is_empty() && privileged_path(&path);
-    let prebody: Option<String> = if method == Method::Post && matches!(path.as_str(), "/exec" | "/input" | "/jobs/start") {
+    let prebody: Option<String> = if method == Method::Post && matches!(path.as_str(), "/exec" | "/input" | "/jobs/start" | "/screen/live") {
         let mut s = String::new();
         let _ = req.as_reader().read_to_string(&mut s);
         Some(s)
     } else {
         None
     };
-    if lan_direct {
+    // The live screen's requests are under the lease the hub granted it (live.rs).
+    let live = e2e_inner && crate::live::allows(method.as_str(), &path);
+    if lan_direct && !live {
         let parsed = prebody.as_deref().and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok());
         if let Err(e) = capability_ok(&req, &path, parsed.as_ref()) {
             let _ = req.respond(Response::from_string(e.as_str()).with_status_code(403));
@@ -840,6 +843,10 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Post, "/ai/apply") => ai_apply_forward(&mut req),
         (Method::Get, "/frame") => frame_ep(cfg, &url),
         (Method::Get, "/screen") => screen_ep(cfg, &url),
+        (Method::Post, "/screen/live") => {
+            let (st, v) = crate::live::open(prebody.as_bytes());
+            json_resp(&v, st)
+        }
         (Method::Post, "/screen/rtc") => screen_rtc_ep(&mut req, &url, cfg, tx, &actor),
         (Method::Get, "/displays") => json_resp(&displays_json(), 200),
         (Method::Get, "/logsearch") => logsearch_ep(&url),
@@ -853,7 +860,11 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Post, "/sas") => sas_ep(),
         (Method::Get, "/camera") => camera_ep(&url, cfg),
         (Method::Post, "/input") => {
-            input_ep(&prebody, tx);
+            // Under a lease, several at once: what was typed while the last ones were on their way.
+            match live.then(|| serde_json::from_str::<Vec<serde_json::Value>>(&prebody).ok()).flatten() {
+                Some(l) => l.iter().for_each(|ev| input_ep(&ev.to_string(), tx)),
+                None => input_ep(&prebody, tx),
+            }
             Response::from_string("").with_status_code(204)
         }
         (Method::Post, "/exec") => {

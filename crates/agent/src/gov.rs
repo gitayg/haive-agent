@@ -357,6 +357,18 @@ pub struct Pending {
     policy_version: u64,
     /// `/shell/input`: the bytes typed, for the shell's audit lines.
     input: Vec<u8>,
+    /// Under a live screen's lease (live.rs), or the lease itself: who holds it.
+    live: Option<Live>,
+}
+
+#[derive(Clone)]
+enum Live {
+    /// The screen, the mouse or the keyboard.
+    Use,
+    /// Opened (who, its id), or ended.
+    Open(String, String),
+    End,
+    Renew,
 }
 
 /// A shell opened end to end under strict governance (`/shell/open`, approved): only the
@@ -409,6 +421,23 @@ fn shell_gate(mut pend: Pending, body: &[u8]) -> Gate {
         pend.input = body.to_vec();
     }
     Gate::Run(pend)
+}
+
+/// A live screen (live.rs): `None` when this is none. With an approval (empty: none was needed), it
+/// may run without asking; without one, it is a lease to open, which is classified like the rest.
+fn live_gate(method: &str, bare: &str, body: &[u8], who: &str, privileged: bool) -> Option<(Live, Option<String>)> {
+    let ok = |a: &String| !privileged || !a.is_empty();
+    if bare == "/screen/live" {
+        let a = crate::live::ask(body)?;
+        if a.end {
+            return Some((Live::End, Some(String::new())));
+        }
+        return Some(match crate::live::held(who, &a.id, a.control).filter(ok) {
+            Some(x) => (Live::Renew, Some(x)),
+            None => (Live::Open(who.to_string(), a.id), None),
+        });
+    }
+    crate::live::approval(who, method, bare).filter(ok).map(|a| (Live::Use, Some(a)))
 }
 
 /// Show typed bytes as text: control characters (an arrow key, Ctrl-C) escaped.
@@ -469,7 +498,11 @@ fn views() -> &'static Mutex<HashMap<(String, String), Viewing>> {
 
 fn view_record(v: &Viewing) {
     let mut r = v.last.clone();
-    r.detail = format!("{} more {} in {}s", v.count, if v.last.op == "camera" { "camera frames" } else { "screen frames" }, v.recorded.elapsed().as_secs());
+    r.detail = format!("{} more {} in {}s", v.count, match v.last.op.as_str() {
+        "camera" => "camera frames",
+        "input" => "mouse and keyboard updates",
+        _ => "screen frames",
+    }, v.recorded.elapsed().as_secs());
     audit_bytes(&r, "viewed", 200, v.bytes_out);
 }
 
@@ -550,7 +583,16 @@ pub fn gate_inner(
     };
     let actor = header("X-IT-AI-Actor").map(|a| it_ai_cap::actor_decode(&a)).unwrap_or_default();
     let op = classify::op_of(method, path, body);
-    let class = classify::classify_as(&p, token, &op, std::env::consts::OS);
+    let mut class = classify::classify_as(&p, token, &op, std::env::consts::OS);
+    // Several mouse and keyboard events at once: as careful as the one that needs it most.
+    if path == "/input" {
+        for ev in serde_json::from_slice::<Vec<serde_json::Value>>(body).unwrap_or_default() {
+            let c = classify::classify_as(&p, token, &classify::op_of(method, path, ev.to_string().as_bytes()), std::env::consts::OS);
+            if c.tier > class.tier {
+                class = c;
+            }
+        }
+    }
     let mut pend = Pending {
         op: op.action.to_string(),
         tier: class.tier,
@@ -563,10 +605,20 @@ pub fn gate_inner(
         bytes_in: body.len(),
         policy_version: p.version,
         input: Vec::new(),
+        live: None,
     };
     let bare = path.split('?').next().unwrap_or("");
     if bare.starts_with("/shell/") && bare != "/shell/open" && class.tier != Tier::Blocked {
         return shell_gate(pend, body);
+    }
+    if class.tier != Tier::Blocked {
+        if let Some((live, approval)) = live_gate(method, bare, body, &crate::live::who(ctl_fp, token), class.tier == Tier::Privileged) {
+            pend.live = Some(live);
+            if let Some(a) = approval {
+                pend.approval_id = a;
+                return Gate::Run(pend);
+            }
+        }
     }
     let exact = Exact { method, path, body };
     match class.tier {
@@ -678,6 +730,17 @@ pub fn finish(p: Pending, status: u16, body: &[u8]) {
         // Reading the screen and resizing it are part of the session the open approved.
         "/shell/read" | "/shell/resize" => {}
         "/frame" | "/camera" => view_frame(&p, status, body),
+        "/screen" => view_frame(&p, status, body),
+        "/input" if p.live.is_some() => view_frame(&p, status, body),
+        "/screen/live" => match &p.live {
+            Some(Live::Renew) if status == 200 => {}
+            Some(Live::Open(who, id)) => {
+                crate::live::approved(who, id, &p.approval_id);
+                audit(&p, "ran", status, body);
+            }
+            Some(Live::End) => audit(&p, "live-ended", status, b""),
+            _ => audit(&p, "ran", status, body),
+        },
         _ => audit(&p, "ran", status, body),
     }
 }
@@ -708,6 +771,7 @@ pub fn refuse_plaintext(method: &str, path: &str, actor: &str, via: &str) -> Opt
         bytes_in: 0,
         policy_version: p.version,
         input: Vec::new(),
+        live: None,
     };
     audit(&pend, &format!("refused-{via}"), 403, b"");
     Some(format!("strict governance (policy version {}): {path} is accepted only end to end (E2E1), not through {via}", p.version))

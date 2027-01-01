@@ -74,6 +74,14 @@ pub struct E2e {
     known_lock: Mutex<()>,
 }
 
+impl Failed {
+    pub fn text(self) -> String {
+        match self {
+            Failed::NotSent(e) | Failed::Unknown(e) | Failed::Refused(e) => e,
+        }
+    }
+}
+
 /// One device as the controller trusts it.
 pub struct Device {
     pub relay_id: String,

@@ -136,7 +136,6 @@ pub fn op_of(method: &str, path: &str, body: &[u8]) -> Op {
         detail,
         content: String::new(),
     };
-    let _ = method;
     match bare {
         "/exec" => {
             let v = json();
@@ -163,7 +162,13 @@ pub fn op_of(method: &str, path: &str, body: &[u8]) -> Op {
         "/chat/log" => simple("logs", "logs", String::new()),
         "/chat/push" => simple("input", "input", String::new()),
         "/camera" => simple("camera", "camera", String::new()),
-        "/sas" | "/input" => simple("input", "input", String::new()),
+        // The hub's words for them, which its deny-list goes by (`/m/sas`, `/m/clipboard`, `/m/input`).
+        "/sas" => simple("input", "input", "ctrl-alt-del".into()),
+        "/clipboard" if method == "GET" => simple("input", "input", "clipboard read".into()),
+        "/clipboard" | "/clipboard/file" => simple("input", "input", "clipboard write".into()),
+        "/input" => simple("input", "input", json().get("type").and_then(|x| x.as_str()).unwrap_or("").to_string()),
+        "/screen/live" if json().get("mode").and_then(|x| x.as_str()) == Some("view") => simple("screenshot", "screenshot", "live view".into()),
+        "/screen/live" => simple("input", "input", "live control".into()),
         "/wol" => simple("wake", "wake", String::new()),
         "/update" => simple("update", "update", String::new()),
         "/isolate" => simple("isolate", "isolate", String::new()),

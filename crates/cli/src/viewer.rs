@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2024-2026 Itay Glick
 
-// `itai screen <device>` and `itai camera <device>` — watch a device's screen or camera, end to end.
+// `itai camera <device>`, `itai screen --save`, and `itai screen` on a device whose agent or hub is
+// too old for the live screen (live.rs) — watch a device's screen or camera, end to end.
 //
 // Frames are the device's JPEG snapshots (`/frame`, `/camera?index=N`), fetched one after another
 // through `Controller::call_device` marked private: LAN-direct or end to end (E2E1), never the hub
@@ -228,7 +229,7 @@ if(s.seq!==seq){{seq=s.seq;await new Promise(r=>{{f.onload=f.onerror=r;f.src='fr
     )
 }
 
-fn open_browser(url: &str) {
+pub(crate) fn open_browser(url: &str) {
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(url).spawn();
     #[cfg(windows)]

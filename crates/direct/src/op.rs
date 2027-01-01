@@ -68,6 +68,9 @@ pub struct Op {
     /// Never through the hub relay, where the hub reads the request and its answer: only
     /// LAN-direct or end to end (E2E1), else an error. `itai shell` sets it.
     pub private: bool,
+    /// Only end to end, not LAN-direct either (implies `private`): what the device serves no other
+    /// way, as the live screen.
+    pub sealed: bool,
 }
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -84,6 +87,7 @@ impl Op {
             relay_body: None,
             timeout: DEFAULT_TIMEOUT,
             private: false,
+            sealed: false,
         }
     }
 
@@ -101,6 +105,12 @@ impl Op {
     pub fn private(mut self) -> Self {
         self.private = true;
         self
+    }
+
+    /// Only end to end (see `sealed`).
+    pub fn sealed(mut self) -> Self {
+        self.sealed = true;
+        self.private()
     }
 
     pub fn get(path: &str) -> Self {

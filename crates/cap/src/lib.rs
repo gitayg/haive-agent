@@ -195,6 +195,9 @@ pub fn op_for(path: &str, body: Option<&serde_json::Value>) -> Option<(&'static 
         // authorize a keystroke.
         "input" => Some(("input", str_field("type"))),
         "frame" | "stream" => Some(("frame", String::new())),
+        // A lease on the live screen (agent 3.76.0): an op each for watching and for the mouse and
+        // keyboard, as the hub's rules for the two differ.
+        "screen/live" => Some((if str_field("mode") == "view" { "live_view" } else { "live_control" }, String::new())),
         "camera" | "camstream" => Some(("camera", String::new())),
         // `list` and `file-status` are reads of the same file surface `download`
         // covers, including the reachability probe the controller opens with.

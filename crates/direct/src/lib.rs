@@ -180,7 +180,7 @@ impl Controller {
 
     /// Whether the device behind `target` said it enforces a strict policy (gov.rs), from the
     /// cached device list.
-    fn device_strict(&self, target: &str) -> bool {
+    pub fn device_strict(&self, target: &str) -> bool {
         self.agents.get(Instant::now()).and_then(|a| a.into_iter().find(|a| a.target() == target)).and_then(|a| a.gov_strict).unwrap_or(false)
     }
 
@@ -372,7 +372,8 @@ impl Controller {
     }
 
     pub async fn call_device(&self, target: &str, op: Op) -> Result<reqwest::Response, String> {
-        if let Route::Direct { base, dtok } = self.route(target).await {
+        let route = if op.sealed { Route::Relay } else { self.route(target).await };
+        if let Route::Direct { base, dtok } = route {
             // Minted per call, and before the request is built, because the token
             // is bound to this device, this endpoint and this exact argument — one
             // grant cannot cover two commands. A streaming op is the one case where
@@ -436,7 +437,7 @@ impl Controller {
                         }
                         Err(e2e::Failed::Refused(e)) => return Err(e),
                         // A device that enforces strict governance refuses the relay anyway.
-                        Err(e2e::Failed::NotSent(e) | e2e::Failed::Unknown(e)) if self.e2e.mode == e2e::Mode::Require || strict => return Err(e),
+                        Err(e2e::Failed::NotSent(e) | e2e::Failed::Unknown(e)) if self.e2e.mode == e2e::Mode::Require || strict || op.sealed => return Err(e),
                         Err(_) => {}
                     }
                 } else if strict && it_ai_cap::op_for(&op.path, op.json_body()).is_some() {

@@ -223,7 +223,7 @@ fn run_inner(meta: &serde_json::Value, body: &[u8], entry: &Entry, run: impl FnO
     let Some(inner) = tiny_http::synthetic_request(method, path.to_string(), headers, addr, body.to_vec(), Capture(out.clone())) else {
         return (400, vec![], b"bad inner request".to_vec());
     };
-    run(inner);
+    crate::live::within(&crate::live::who(&entry.ctl_fp, &entry.token), || run(inner));
     let raw = std::mem::take(&mut *out.lock().unwrap_or_else(|e| e.into_inner()));
     let parsed = parse_response(&raw).unwrap_or((502, vec![], b"the device wrote no response".to_vec()));
     if let Some(p) = governed {
