@@ -204,7 +204,7 @@ pub fn identify(iface: &str, timeout: Duration) -> Vec<Device> {
 
 /// The interface's own hardware address, from /sys (as getifaddrs/net reads it elsewhere).
 #[cfg(target_os = "linux")]
-fn iface_mac(iface: &str) -> Option<[u8; 6]> {
+pub(crate) fn iface_mac(iface: &str) -> Option<[u8; 6]> {
     let s = std::fs::read_to_string(format!("/sys/class/net/{iface}/address")).ok()?;
     let mut mac = [0u8; 6];
     let mut parts = s.trim().split(':');

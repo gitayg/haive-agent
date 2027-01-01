@@ -606,6 +606,8 @@ fn privileged_path(path: &str) -> bool {
             | "/logsearch"
             | "/isolate"
             | "/discover"
+            | "/discover/status"
+            | "/discover/stop"
             | "/identify"
             | "/identify/status"
             | "/fingerprint"
@@ -843,6 +845,8 @@ fn handle(mut req: Request, cfg: &Config, tx: &Sender<Ev>) {
         (Method::Get, "/logsearch") => logsearch_ep(&url),
         (Method::Post, "/isolate") => isolate_ep(&url),
         (Method::Post, "/discover") => discover_ep(&mut req),
+        (Method::Get, "/discover/status") => json_resp(&crate::netscan::progress::status(), 200),
+        (Method::Post, "/discover/stop") => json_resp(&serde_json::json!({"ok": true, "was_running": crate::netscan::progress::stop()}), 200),
         (Method::Post, "/identify") => identify_ep(&mut req),
         (Method::Get, "/identify/status") => identify_status_ep(&url),
         (Method::Post, "/fingerprint") => fingerprint_ep(&mut req),
@@ -1543,14 +1547,23 @@ fn isolate_ep(url: &str) -> Resp {
 fn discover_ep(req: &mut Request) -> Resp {
     let mut b = String::new();
     let _ = std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 16 * 1024), &mut b);
-    let scope = serde_json::from_str::<serde_json::Value>(&b)
-        .ok()
-        .map(|v| crate::netscan::Scope::from_json(&v))
-        .unwrap_or_default();
-    match crate::netscan::discover(&scope) {
-        Ok(hosts) => json_resp(&serde_json::json!({"ok": true, "count": hosts.len(), "hosts": hosts}), 200),
-        Err(e) => json_resp(&serde_json::json!({"ok": false, "error": e}), 400),
+    let v: serde_json::Value = serde_json::from_str(&b).unwrap_or_default();
+    let scope = crate::netscan::Scope::from_json(&v);
+    let Some(run) = crate::netscan::progress::Running::begin() else {
+        return json_resp(&serde_json::json!({"ok": false, "busy": true, "error": "a sweep is already running on this computer"}), 409);
+    };
+    let sweep = move || match crate::netscan::discover(&scope) {
+        Ok((hosts, notes)) => serde_json::json!({"ok": true, "count": hosts.len(), "hosts": hosts, "notes": notes}),
+        Err(e) => serde_json::json!({"ok": false, "error": e}),
+    };
+    // 3.74.0: answered at once; GET /discover/status says how far it is, and what it found.
+    if v["background"] == true {
+        let id = run.0;
+        std::thread::spawn(move || run.finish(sweep()));
+        return json_resp(&serde_json::json!({"ok": true, "started": id}), 200);
     }
+    let r = sweep();
+    json_resp(&r, if r["ok"] == true { 200 } else { 400 })
 }
 
 /// On-demand deep identification of ONE neighbour. The hub posts the target address, the

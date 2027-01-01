@@ -13,8 +13,9 @@
 //! Wi-Fi networks an administrator has explicitly authorised, delivered per request from
 //! the hub. With no allowed scope the sweep refuses to run (fail-closed), it never scans
 //! outside the intersection of the local interfaces and the allowed CIDRs, it is bounded
-//! in host count and concurrency, and it only makes short TCP connect probes (no raw
-//! packets, nothing written to the target) so it is safe to point at ordinary networks.
+//! in host count and concurrency, and it only makes short TCP connect probes (nothing written
+//! to the target) so it is safe to point at ordinary networks. A network the admin set to it is
+//! also swept with ARP, past the own subnet and that host count: see `extended`.
 //! It is deliberately conservative on OT: a plain connect probe, hard caps, no payloads.
 //!
 //! On top of finding hosts it resolves a best-effort hostname for each (see `names`): a single
@@ -29,7 +30,9 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+mod extended;
 mod names;
+pub mod progress;
 
 /// Never probe more than this many hosts in one sweep, whatever the scope says.
 const MAX_HOSTS: usize = 1024;
@@ -129,6 +132,12 @@ impl Mode {
 pub struct Cidr {
     base: u32,
     prefix: u8,
+}
+
+impl std::fmt::Display for Cidr {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}/{}", Ipv4Addr::from(self.base), self.prefix)
+    }
 }
 
 impl Cidr {
@@ -295,6 +304,10 @@ pub struct Host {
     /// out too — it is not air-gapped. Never set when `public_ip` is (that is the stronger fact).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub internet_path: bool,
+    /// The extended sweep found it, with an address outside this computer's own subnets: it is on
+    /// the same wire, but nothing more can be asked of it from here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off_subnet: bool,
 }
 
 /// One admin-authorised network and how it should be discovered.
@@ -303,6 +316,8 @@ pub struct ScopeNet {
     pub cidr: Cidr,
     pub class: NetClass,
     pub mode: Mode,
+    /// Sweep all of it with ARP, even what is outside this computer's subnet (`extended`).
+    pub extended: bool,
 }
 
 /// The scope an admin authorised for this sweep, as delivered by the hub.
@@ -323,12 +338,12 @@ impl Scope {
             for n in arr {
                 let Some(cidr) = n.get("cidr").and_then(|c| c.as_str()).and_then(Cidr::parse) else { continue };
                 let class = n.get("class").and_then(|c| c.as_str()).map(NetClass::parse).unwrap_or(NetClass::Home);
-                nets.push(ScopeNet { cidr, class, mode: Mode::of(n, class) });
+                nets.push(ScopeNet { cidr, class, mode: Mode::of(n, class), extended: n["extended"] == true });
             }
         }
         if let Some(arr) = v.get("allowed_cidrs").and_then(|x| x.as_array()) {
             for c in arr.iter().filter_map(|s| s.as_str()).filter_map(Cidr::parse) {
-                nets.push(ScopeNet { cidr: c, class: NetClass::Home, mode: Mode::Map });
+                nets.push(ScopeNet { cidr: c, class: NetClass::Home, mode: Mode::Map, extended: false });
             }
         }
         let ssids = v.get("allowed_ssids").and_then(|x| x.as_array()).map(|a| {
@@ -348,8 +363,10 @@ impl Scope {
 /// The method is chosen per network class. Home and IT networks get a bounded active TCP
 /// connect probe (gentler on home); OT segments are read from the address table only, unless
 /// the admin set that network's mode to map or fingerprint, and then get a slow, narrow one. Nothing outside the local-interface ∩ allowed-CIDR intersection
-/// is ever touched.
-pub fn discover(scope: &Scope) -> Result<Vec<Host>, String> {
+/// is ever touched, but by the extended sweep of a network set to it.
+///
+/// Also returns what an admin should know: a network that could not be swept as asked, and why.
+pub fn discover(scope: &Scope) -> Result<(Vec<Host>, Vec<String>), String> {
     if scope.nets.is_empty() {
         return Err("no allowed networks in scope — discovery refused".into());
     }
@@ -382,9 +399,11 @@ pub fn discover(scope: &Scope) -> Result<Vec<Host>, String> {
             // One port each first. These are addresses on our own link, so a host that is there
             // then has an entry in the address table; the other ports are tried on those alone.
             let (first, rest) = class.ports().split_at(1);
+            progress::phase(&format!("checking {} addresses on its own network", targets.len()), targets.len() as u64);
             up = probe(&targets, first, parallel);
             let there = arp_table();
             let alive: Vec<Ipv4Addr> = targets.iter().copied().filter(|ip| there.is_empty() || up.contains_key(ip) || there.contains_key(&ip.to_string())).collect();
+            progress::phase("checking which services the devices have", alive.len() as u64);
             for (ip, ports) in probe(&alive, rest, parallel) {
                 up.entry(ip).or_insert_with(Vec::new).extend(ports);
             }
@@ -406,7 +425,7 @@ pub fn discover(scope: &Scope) -> Result<Vec<Host>, String> {
             let vendor = oui_vendor(&mac).unwrap_or("").to_string();
             let public_ip = is_public_v4(*ip);
             let internet_path = !public_ip && online && egress.is_some_and(|c| c.contains(*ip));
-            hosts.push(Host { ip: key, mac, vendor, hostname: String::new(), open_ports: ports.clone(), class: class.as_str().to_string(), active: !ports.is_empty(), mode: mode.as_str(), public_ip, internet_path });
+            hosts.push(Host { ip: key, mac, vendor, hostname: String::new(), open_ports: ports.clone(), class: class.as_str().to_string(), active: !ports.is_empty(), mode: mode.as_str(), public_ip, internet_path, off_subnet: false });
         }
     }
     // PROFINET DCP layer-2 sweep: the one active OT discovery that is not a TCP connect. It is
@@ -414,11 +433,85 @@ pub fn discover(scope: &Scope) -> Result<Vec<Host>, String> {
     // or fingerprint, and the multicast request leaves only an interface that sits on such a
     // segment. A device is kept only if the address it reports is itself on one of our own subnets
     // and in that OT scope, so nothing outside admin-authorised OT space is ever emitted.
-    profinet_sweep(scope, online, egress, &mut hosts, &mut emitted);
+    progress::found(hosts.len());
+    if !progress::stopped() {
+        profinet_sweep(scope, online, egress, &mut hosts, &mut emitted);
+    }
+    let mut notes = vec![];
+    for net in extended::networks(scope) {
+        if progress::stopped() {
+            break;
+        }
+        if let Err(e) = extended_sweep(scope, &net, &local, online, egress, &mut hosts, &mut emitted, &mut notes) {
+            notes.push(format!("{}: {e}", net.cidr));
+        }
+    }
+    if progress::stopped() {
+        notes.push("stopped before it was done".into());
+    }
     // Name every host an active network found. Passive hosts are left unnamed (nothing is sent),
     // and on OT only reverse DNS is used — `names::resolve` enforces both.
+    progress::phase("asking the devices their names", 0);
     resolve_names(&mut hosts);
-    Ok(hosts)
+    Ok((hosts, notes))
+}
+
+/// The extended sweep of one network, out of each interface that is on a network of the scope: a
+/// laptop that is elsewhere, on a network nobody listed, sends nothing. A device on our own subnet
+/// is then looked at like any other there; the rest have an address and a maker only.
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+fn extended_sweep(scope: &Scope, net: &ScopeNet, local: &[Cidr], online: bool, egress: Option<Cidr>, hosts: &mut Vec<Host>, emitted: &mut std::collections::BTreeSet<u32>, notes: &mut Vec<String>) -> Result<(), String> {
+    let ifaces: Vec<(String, Ipv4Addr)> = local_ifaces().into_iter().filter(|(_, ip, _)| scope.nets.iter().any(|n| n.cidr.contains(*ip))).map(|(i, ip, _)| (i, ip)).collect();
+    if ifaces.is_empty() {
+        return Err("this computer has no address in any of the networks listed, so it does not sweep".into());
+    }
+    let spare = extended::spared(scope, net);
+    let mut done = std::collections::BTreeSet::new();
+    for (iface, own) in ifaces {
+        if progress::stopped() || !done.insert(iface.clone()) {
+            continue;
+        }
+        let (found, proxies) = extended::without_proxies(extended::sweep(&iface, own, net, &spare)?);
+        for m in proxies {
+            notes.push(format!("{}: {m} answers for many addresses, as a router does for others (proxy ARP), so those are left out", net.cidr));
+        }
+        let near: Vec<Ipv4Addr> = found.keys().copied().filter(|ip| in_any(*ip, local) && !emitted.contains(&u32::from(*ip))).collect();
+        let up = if near.is_empty() || progress::stopped() {
+            BTreeMap::new()
+        } else {
+            progress::phase("checking which services the devices have", near.len() as u64);
+            probe(&near, net.class.ports(), if net.class == NetClass::Ot { OT_PARALLEL } else { PARALLEL })
+        };
+        for (ip, mac) in found {
+            if !emitted.insert(u32::from(ip)) {
+                continue;
+            }
+            let off_subnet = !in_any(ip, local);
+            hosts.push(Host {
+                ip: ip.to_string(),
+                vendor: oui_vendor(&mac).unwrap_or("").to_string(),
+                mac,
+                hostname: String::new(),
+                open_ports: up.get(&ip).cloned().unwrap_or_default(),
+                class: net.class.as_str().to_string(),
+                active: true,
+                mode: net.mode.as_str(),
+                public_ip: false,
+                internet_path: !off_subnet && online && egress.is_some_and(|c| c.contains(ip)),
+                off_subnet,
+            });
+        }
+        progress::found(hosts.len());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
+fn extended_sweep(_: &Scope, net: &ScopeNet, _: &[Cidr], _: bool, _: Option<Cidr>, _: &mut Vec<Host>, _: &mut std::collections::BTreeSet<u32>, _: &mut Vec<String>) -> Result<(), String> {
+    let _ = (extended::spared, extended::addresses, extended::without_proxies, extended::rate(net.class));
+    Err("the extended sweep runs on Linux computers only, so this one looked at its own subnet".into())
 }
 
 /// Fill in `hostname` for the hosts on active (non-passive) networks, with a bounded thread pool
@@ -427,7 +520,7 @@ fn resolve_names(hosts: &mut [Host]) {
     let jobs: Vec<(usize, Ipv4Addr, NetClass, Mode)> = hosts
         .iter()
         .enumerate()
-        .filter(|(_, h)| h.mode != Mode::Passive.as_str())
+        .filter(|(_, h)| h.mode != Mode::Passive.as_str() && !h.off_subnet)
         .filter_map(|(i, h)| Some((i, h.ip.parse().ok()?, NetClass::parse(&h.class), mode_from_str(h.mode))))
         .collect();
     if jobs.is_empty() {
@@ -482,7 +575,7 @@ fn profinet_sweep(scope: &Scope, online: bool, egress: Option<Cidr>, hosts: &mut
     // Sweep each interface on an authorised OT segment once; collect what every device says it is.
     let mut swept = std::collections::BTreeSet::new();
     let mut devices: Vec<profinet::Device> = Vec::new();
-    for (iface, sub) in local_iface_subnets() {
+    for (iface, _, sub) in local_ifaces() {
         if ot_active.iter().any(|n| n.cidr.overlaps(&sub)) && swept.insert(iface.clone()) {
             devices.extend(profinet::identify(&iface, Duration::from_millis(2500)));
         }
@@ -513,6 +606,7 @@ fn profinet_sweep(scope: &Scope, online: bool, egress: Option<Cidr>, hosts: &mut
                 mode: net.mode.as_str(),
                 public_ip,
                 internet_path,
+                off_subnet: false,
             });
         } else if let Some(h) = hosts.iter_mut().find(|h| h.ip == key) {
             // Already emitted by the TCP/ARP sweep — fold in what DCP adds.
@@ -543,7 +637,7 @@ fn probe(targets: &[Ipv4Addr], ports: &'static [u16], parallel: usize) -> BTreeM
         let out = Arc::clone(&out);
         handles.push(std::thread::spawn(move || loop {
             let ip = { queue.lock().unwrap().pop() };
-            let Some(ip) = ip else { return };
+            let Some(ip) = ip.filter(|_| !progress::stopped()) else { return };
             let mut open = Vec::new();
             for &port in ports {
                 let addr = SocketAddr::new(IpAddr::V4(ip), port);
@@ -554,6 +648,7 @@ fn probe(targets: &[Ipv4Addr], ports: &'static [u16], parallel: usize) -> BTreeM
             if !open.is_empty() {
                 out.lock().unwrap().insert(ip, open);
             }
+            progress::step(1);
         }));
     }
     for h in handles {
@@ -611,26 +706,24 @@ fn parse_local_subnets(text: &str) -> Vec<Cidr> {
     out
 }
 
-/// Local interfaces and the IPv4 subnet each is on, for the PROFINET DCP sweep — which sends a
-/// layer-2 multicast out of a named interface and so must know which interface is on an OT
-/// segment. Linux only; the sweep needs a raw AF_PACKET socket anyway. Loopback and link-local
-/// are skipped, as in `parse_local_subnets`.
+/// Local interfaces, this computer's address on each and its subnet, for what is sent out of a
+/// named interface: the PROFINET DCP and the extended sweep. Linux only; both need a raw AF_PACKET
+/// socket anyway. Loopback and link-local are skipped, as in `parse_local_subnets`.
 #[cfg(target_os = "linux")]
-fn local_iface_subnets() -> Vec<(String, Cidr)> {
-    let text = run("ip", &["-o", "-4", "addr", "show"]).unwrap_or_default();
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let Some(iface) = line.split_whitespace().nth(1) else { continue };
-        let cidr = line.split_whitespace().skip_while(|t| *t != "inet").nth(1).and_then(Cidr::parse);
-        if let Some(c) = cidr {
-            let a = (c.base >> 24) as u8;
-            let b = (c.base >> 16) as u8;
-            if a != 127 && !(a == 169 && b == 254) {
-                out.push((iface.to_string(), c));
-            }
-        }
-    }
-    out
+fn local_ifaces() -> Vec<(String, Ipv4Addr, Cidr)> {
+    parse_local_ifaces(&run("ip", &["-o", "-4", "addr", "show"]).unwrap_or_default())
+}
+
+#[cfg(target_os = "linux")]
+fn parse_local_ifaces(text: &str) -> Vec<(String, Ipv4Addr, Cidr)> {
+    text.lines()
+        .filter_map(|line| {
+            let iface = line.split_whitespace().nth(1)?;
+            let at = line.split_whitespace().skip_while(|t| *t != "inet").nth(1)?;
+            let ip: Ipv4Addr = at.split('/').next()?.parse().ok()?;
+            (!ip.is_loopback() && !ip.is_link_local()).then_some((iface.to_string(), ip, Cidr::parse(at)?))
+        })
+        .collect()
 }
 
 /// IP -> MAC from the system ARP/neighbour table.

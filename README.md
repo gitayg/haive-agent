@@ -621,6 +621,14 @@ The hub can ask an agent to map a network (`POST /discover`) and to identify one
 `POST /fingerprint`). Both are for the privileged path only, and the networks and the mode come from the hub's admin:
 `passive` sends nothing, `map` opens connections to a few ports, `fingerprint` also asks each device for its model and
 firmware. An unknown mode counts as passive, and of two entries that cover an address the more careful one counts.
+**Extended sweep (3.74.0).** A network sent with `"extended": true` is swept whole with ARP, up to a /15 (131,072 addresses),
+which also finds a device on the same wire whose address is outside this computer's own subnet. Linux only, as root or with
+`CAP_NET_RAW`; private ranges only; never a passive network, and OT networks inside the range are left out of an IT sweep. It sends
+nothing unless this computer has an address in one of the networks listed. ARP is a broadcast, so the rate is held to 500 a second,
+200 on OT. What is outside the own subnet gets an address and a hardware maker only (`off_subnet`). `"background": true` answers at
+once; `GET /discover/status` says how far it is and then holds the result, `POST /discover/stop` stops it, and one sweep runs at a
+time. `scripts/test-extended-sweep.sh` runs it against real interfaces.
+
 From 3.66.0 each discovered host carries two exposure flags, computed from the LAN only (never an external scan): `public_ip`
 when its address is globally routable (reachable from the internet directly), and `internet_path` when this agent itself reaches
 the internet and the host shares its subnet (a path out — not air-gapped). The hub turns these into a device badge.
