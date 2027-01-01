@@ -457,26 +457,43 @@ pub fn discover(scope: &Scope) -> Result<(Vec<Host>, Vec<String>), String> {
 }
 
 /// The extended sweep of one network, out of each interface that is on a network of the scope: a
-/// laptop that is elsewhere, on a network nobody listed, sends nothing. A device on our own subnet
+/// laptop that is elsewhere, on a network nobody listed, sends nothing. One that is at home here also
+/// looks out of its cables that have no address, as nothing says which network those are. A device on our own subnet
 /// is then looked at like any other there; the rest have an address and a maker only.
 #[cfg(target_os = "linux")]
 #[allow(clippy::too_many_arguments)]
 fn extended_sweep(scope: &Scope, net: &ScopeNet, local: &[Cidr], online: bool, egress: Option<Cidr>, hosts: &mut Vec<Host>, emitted: &mut std::collections::BTreeSet<u32>, notes: &mut Vec<String>) -> Result<(), String> {
-    let ifaces: Vec<(String, Ipv4Addr)> = local_ifaces().into_iter().filter(|(_, ip, _)| scope.nets.iter().any(|n| n.cidr.contains(*ip))).map(|(i, ip, _)| (i, ip)).collect();
+    let (ifaces, left): (Vec<_>, Vec<_>) = local_ifaces().into_iter().map(|(i, ip, _)| (i, ip)).partition(|(_, ip)| scope.nets.iter().any(|n| n.cidr.contains(*ip)));
     if ifaces.is_empty() {
-        return Err("this computer has no address in any of the networks listed, so it does not sweep".into());
+        return Err("this computer has no address in any of the networks listed, so it did not look".into());
+    }
+    let mut wires: Vec<(String, Ipv4Addr)> = vec![];
+    for (i, ip) in ifaces.into_iter().chain(bare_cables().into_iter().map(|i| (i, Ipv4Addr::UNSPECIFIED))) {
+        if !wires.iter().any(|w| w.0 == i) {
+            wires.push((i, ip));
+        }
     }
     let spare = extended::spared(scope, net);
-    let mut done = std::collections::BTreeSet::new();
-    for (iface, own) in ifaces {
-        if progress::stopped() || !done.insert(iface.clone()) {
-            continue;
+    let mut looked = vec![];
+    for (iface, own) in &wires {
+        if progress::stopped() {
+            break;
         }
-        let (found, proxies) = extended::without_proxies(extended::sweep(&iface, own, net, &spare)?);
+        let bare = own.is_unspecified();
+        let (found, proxies) = match extended::sweep(iface, *own, net, &spare) {
+            Ok(f) => extended::without_proxies(f),
+            // A cable pulled out meanwhile does not end the others.
+            Err(e) if wires.len() > 1 => {
+                notes.push(format!("{}: {iface}: {e}", net.cidr));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        looked.push(format!("{iface} ({}): {} answered", if bare { "no address".into() } else { own.to_string() }, found.len()));
         for m in proxies {
             notes.push(format!("{}: {m} answers for many addresses, as a router does for others (proxy ARP), so those are left out", net.cidr));
         }
-        let near: Vec<Ipv4Addr> = found.keys().copied().filter(|ip| in_any(*ip, local) && !emitted.contains(&u32::from(*ip))).collect();
+        let near: Vec<Ipv4Addr> = found.keys().copied().filter(|ip| !bare && in_any(*ip, local) && !emitted.contains(&u32::from(*ip))).collect();
         let up = if near.is_empty() || progress::stopped() {
             BTreeMap::new()
         } else {
@@ -484,10 +501,11 @@ fn extended_sweep(scope: &Scope, net: &ScopeNet, local: &[Cidr], online: bool, e
             probe(&near, net.class.ports(), if net.class == NetClass::Ot { OT_PARALLEL } else { PARALLEL })
         };
         for (ip, mac) in found {
-            if !emitted.insert(u32::from(ip)) {
+            // On a cable of its own, the same address is another device.
+            if !emitted.insert(u32::from(ip)) && (!bare || hosts.iter().any(|h| h.mac == mac)) {
                 continue;
             }
-            let off_subnet = !in_any(ip, local);
+            let off_subnet = bare || !in_any(ip, local);
             hosts.push(Host {
                 ip: ip.to_string(),
                 vendor: oui_vendor(&mac).unwrap_or("").to_string(),
@@ -504,6 +522,11 @@ fn extended_sweep(scope: &Scope, net: &ScopeNet, local: &[Cidr], online: bool, e
         }
         progress::found(hosts.len());
     }
+    notes.push(format!("{}: looked out of {}", net.cidr, if looked.is_empty() { "nothing".into() } else { looked.join(", ") }));
+    let left: Vec<String> = left.into_iter().filter(|(i, _)| is_cable(i) && !wires.iter().any(|w| w.0 == *i)).map(|(i, ip)| format!("{i} ({ip})")).collect();
+    if !left.is_empty() {
+        notes.push(format!("not looked out of {}: its network is not listed", left.join(", ")));
+    }
     Ok(())
 }
 
@@ -511,7 +534,7 @@ fn extended_sweep(scope: &Scope, net: &ScopeNet, local: &[Cidr], online: bool, e
 #[allow(clippy::too_many_arguments)]
 fn extended_sweep(_: &Scope, net: &ScopeNet, _: &[Cidr], _: bool, _: Option<Cidr>, _: &mut Vec<Host>, _: &mut std::collections::BTreeSet<u32>, _: &mut Vec<String>) -> Result<(), String> {
     let _ = (extended::spared, extended::addresses, extended::without_proxies, extended::rate(net.class));
-    Err("the extended sweep runs on Linux computers only, so this one looked at its own subnet".into())
+    Err("extended discovery runs on Linux computers only, so this one looked at its own subnet".into())
 }
 
 /// Fill in `hostname` for the hosts on active (non-passive) networks, with a bounded thread pool
@@ -712,6 +735,24 @@ fn parse_local_subnets(text: &str) -> Vec<Cidr> {
 #[cfg(target_os = "linux")]
 fn local_ifaces() -> Vec<(String, Ipv4Addr, Cidr)> {
     parse_local_ifaces(&run("ip", &["-o", "-4", "addr", "show"]).unwrap_or_default())
+}
+
+/// A network card of this computer with a cable in it: no bridge, tunnel, container's or Wi-Fi.
+#[cfg(target_os = "linux")]
+fn is_cable(iface: &str) -> bool {
+    let p = std::path::Path::new("/sys/class/net").join(iface);
+    let is = |f: &str, v: &str| std::fs::read_to_string(p.join(f)).is_ok_and(|s| s.trim() == v);
+    (p.join("device").exists() || cfg!(test)) && !p.join("wireless").exists() && !p.join("master").exists() && is("type", "1") && is("carrier", "1")
+}
+
+/// The cables on which this computer has no address, or only one it gave itself (169.254): into a lab
+/// or a cabinet where nothing hands out addresses. What is there cannot be found by a subnet.
+#[cfg(target_os = "linux")]
+fn bare_cables() -> Vec<String> {
+    let has: Vec<String> = local_ifaces().into_iter().map(|(i, ..)| i).collect();
+    let mut l: Vec<String> = std::fs::read_dir("/sys/class/net").into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|i| !has.contains(i) && is_cable(i)).collect();
+    l.sort();
+    l
 }
 
 #[cfg(target_os = "linux")]

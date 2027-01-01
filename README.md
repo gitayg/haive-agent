@@ -628,6 +628,10 @@ nothing unless this computer has an address in one of the networks listed. ARP i
 200 on OT. What is outside the own subnet gets an address and a hardware maker only (`off_subnet`). `"background": true` answers at
 once; `GET /discover/status` says how far it is and then holds the result, `POST /discover/stop` stops it, and one sweep runs at a
 time. `scripts/test-extended-sweep.sh` runs it against real interfaces.
+From 3.75.0 it also looks out of the computer's cables that have no address, or only one it gave itself (169.254), as one into a lab
+where nothing hands out addresses; the notes say which connections it looked out of, and which cables it left out as their network is
+not listed. Every address is asked twice, the second time as an ARP probe (from 0.0.0.0), which devices that ignore other
+subnets answer too. So a /16 takes about 5 minutes per connection, 11 on OT.
 
 From 3.66.0 each discovered host carries two exposure flags, computed from the LAN only (never an external scan): `public_ip`
 when its address is globally routable (reachable from the internet directly), and `internet_path` when this agent itself reaches

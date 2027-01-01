@@ -22,9 +22,10 @@ pub const WIDEST: u8 = 15;
 /// Questions a second.
 const RATE: u32 = 500;
 const RATE_OT: u32 = 200;
-/// Up to this many addresses, those that did not answer are asked once more.
+/// Those that did not answer are asked once more, the second time from no address (an ARP probe, RFC
+/// 5227): some devices answer only what comes from their own subnet, or that.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-const TWICE: u64 = 8192;
+const ROUNDS: u64 = 2;
 /// One hardware address that answers for more than this is a router answering for others.
 const PROXY: usize = 32;
 
@@ -71,7 +72,7 @@ fn request(mac: [u8; 6], own: Ipv4Addr, ip: Ipv4Addr) -> [u8; 42] {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn reply(f: &[u8], mac: [u8; 6], own: Ipv4Addr) -> Option<(Ipv4Addr, String)> {
     let f = f.get(..42)?;
-    if f[12..22] != [0x08, 0x06, 0, 1, 0x08, 0, 6, 4, 0, 2] || f[32..38] != mac || f[38..42] != own.octets() {
+    if f[12..22] != [0x08, 0x06, 0, 1, 0x08, 0, 6, 4, 0, 2] || f[32..38] != mac || f[38..42] != own.octets() && f[38..42] != [0; 4] {
         return None;
     }
     let m = &f[22..28];
@@ -94,7 +95,7 @@ pub fn without_proxies(mut found: BTreeMap<Ipv4Addr, String>) -> (BTreeMap<Ipv4A
     (found, proxies)
 }
 
-/// Sweep `net` out of `iface`, where this computer is `own`. What it has so far when stopped.
+/// Sweep `net` out of `iface`, where this computer is `own` (0.0.0.0: it has no address there). What it has so far when stopped.
 #[cfg(target_os = "linux")]
 pub fn sweep(iface: &str, own: Ipv4Addr, net: &ScopeNet, spare: &[Cidr]) -> Result<BTreeMap<Ipv4Addr, String>, String> {
     use std::time::{Duration, Instant};
@@ -113,17 +114,17 @@ pub fn sweep(iface: &str, own: Ipv4Addr, net: &ScopeNet, spare: &[Cidr]) -> Resu
         }
         super::progress::found_here(found.len());
     };
-    let rounds = if net.cidr.span() <= TWICE { 2 } else { 1 };
     let batch = (rate(net.class) / 50).max(1);
-    super::progress::phase(&format!("looking for devices in {}", net.cidr), net.cidr.span() * rounds);
-    for _ in 0..rounds {
+    super::progress::phase(&format!("looking for devices in {}", net.cidr), net.cidr.span() * ROUNDS);
+    for round in 0..ROUNDS {
+        let from = if round == 0 { own } else { Ipv4Addr::UNSPECIFIED };
         let (mut next, mut sent) = (Instant::now(), 0);
         for ip in addresses(&net.cidr, spare, own) {
             super::progress::step(1);
             if found.contains_key(&ip) {
                 continue;
             }
-            sock.send(&request(mac, own, ip))?;
+            sock.send(&request(mac, from, ip))?;
             sent += 1;
             if sent % batch == 0 {
                 listen(&mut found);
@@ -170,7 +171,7 @@ mod raw {
                 let fd = libc::socket(libc::AF_PACKET, libc::SOCK_RAW | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, ARP.to_be() as libc::c_int);
                 if fd < 0 {
                     let e = std::io::Error::last_os_error();
-                    return Err(if e.kind() == std::io::ErrorKind::PermissionDenied { "the extended sweep needs the agent to run as root on this computer".into() } else { e.to_string() });
+                    return Err(if e.kind() == std::io::ErrorKind::PermissionDenied { "extended discovery needs the agent installed as a service (root) on this computer".into() } else { e.to_string() });
                 }
                 let mut to: libc::sockaddr_ll = std::mem::zeroed();
                 to.sll_family = libc::AF_PACKET as u16;
@@ -262,6 +263,9 @@ mod tests {
         let (own, plc) = (Ipv4Addr::new(10, 0, 0, 5), [0, 0, 0x54, 0x6a, 0x72, 0x9d]);
         let f = answer([192, 168, 93, 85], plc);
         assert_eq!(reply(&f, ME, own), Some((Ipv4Addr::new(192, 168, 93, 85), "00:00:54:6a:72:9d".into())));
+        let mut probe = f.clone();
+        probe[38..42].fill(0);
+        assert!(reply(&probe, ME, own).is_some(), "the answer to a probe");
         assert_eq!(reply(&request(plc, own, own), ME, own), None, "a question");
         assert_eq!(reply(&f, [2; 6], own), None, "for another");
         assert_eq!(reply(&answer([10, 0, 0, 9], [0xff; 6]), ME, own), None, "a broadcast address");
@@ -291,9 +295,11 @@ mod tests {
         println!("{} s: {hosts:?} {notes:?}", t.elapsed().as_secs());
         let at = |ip: &str| hosts.iter().find(|h| h.ip == ip);
         assert!(at("10.77.0.2").is_some_and(|h| !h.off_subnet), "the one on our own subnet");
-        assert!(at("192.168.93.85").is_some_and(|h| h.off_subnet && h.mac == "00:00:54:6a:72:9d" && h.active), "the one with an address of another");
+        assert!(at("192.168.93.85").is_some_and(|h| h.off_subnet && h.mac == "00:00:54:6a:72:9d" && h.active), "the one with an address of another, which answers only its own subnet and probes");
+        assert!(at("192.168.93.86").is_some_and(|h| h.off_subnet && h.active), "one behind a cable on which we have no address");
         assert!(at("192.168.70.9").is_none(), "nothing is asked on a passive network");
-        // 16,128 addresses at 500 a second: held down, and not slower than it should be.
-        assert!((30..60).contains(&t.elapsed().as_secs()));
+        assert!(notes.iter().any(|n| n.contains("swa (10.77.0.1): 1 answered") && n.contains("swc (no address): 1 answered")), "{notes:?}");
+        // 16,128 addresses at 500 a second, twice, on two cables: held down, and not slower than it should be.
+        assert!((125..170).contains(&t.elapsed().as_secs()));
     }
 }
