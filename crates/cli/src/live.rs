@@ -96,7 +96,7 @@ impl Live<'_> {
             b["end"] = serde_json::json!(true);
         }
         let op = Op::post_json("screen/live", b).sealed().timeout(Duration::from_secs(20));
-        let r = self.ctl.call_device(&self.target, op).await.map_err(|e| if e.contains("unknown capability op") { No::Old("the hub is older than 4.0.0".into()) } else { No::Refused(e) })?;
+        let r = self.ctl.call_device(&self.target, op).await.map_err(|e| if e.contains("unknown capability op") { No::Old("the hub is older than 4.0.0".into()) } else if self.control && ["read-only", "needs approval"].iter().any(|x| e.contains(x)) { No::Refused(format!("{e}. To only look: itai screen --view-only")) } else { No::Refused(e) })?;
         let st = r.status().as_u16();
         let b = r.bytes().await.map_err(|e| No::Refused(e.to_string()))?;
         if st == 200 {
@@ -259,13 +259,14 @@ fn decode(s: &str) -> String {
 
 /// `Ok(Some(why))`: this device or hub has no live screen yet.
 pub async fn run(ctl: &Controller, target: &str, name: &str, o: &Opts) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let name = ctl.device_name(target).unwrap_or_else(|| name.to_string());
     let listener = TcpListener::bind(("127.0.0.1", o.port)).await?;
     let port = listener.local_addr()?.port();
     let random = || it_ai_crypto::random_bytes::<16>().map(|b| it_ai_crypto::hex(&b)).map_err(|e| e.to_string());
     let live = Rc::new(Live {
         ctl,
         target: target.to_string(),
-        name: name.to_string(),
+        name: name.clone(),
         id: random()?,
         control: !o.view_only,
         strict: ctl.device_strict(target),

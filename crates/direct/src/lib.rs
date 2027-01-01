@@ -184,6 +184,11 @@ impl Controller {
         self.agents.get(Instant::now()).and_then(|a| a.into_iter().find(|a| a.target() == target)).and_then(|a| a.gov_strict).unwrap_or(false)
     }
 
+    /// The name of the device behind `target`, as the list just read has it.
+    pub fn device_name(&self, target: &str) -> Option<String> {
+        self.agents.get(Instant::now())?.into_iter().find(|a| a.target() == target).map(|a| a.name).filter(|n| !n.is_empty())
+    }
+
     /// The hub's ML-DSA-65 key, as `/m/pq` gives it (None: an older hub, or unreachable).
     pub async fn hub_mldsa_key(&self) -> Option<Vec<u8>> {
         self.hub_key().await
@@ -294,7 +299,7 @@ impl Controller {
 
     fn pick(&self, agents: &[AgentInfo], name: &str) -> Result<String, String> {
         let exact: Vec<&AgentInfo> =
-            agents.iter().filter(|a| a.name.eq_ignore_ascii_case(name) || a.ip == name).collect();
+            agents.iter().filter(|a| a.name.eq_ignore_ascii_case(name) || a.ip == name.strip_prefix("relay://").unwrap_or(name)).collect();
         let m: Vec<&AgentInfo> = if exact.is_empty() {
             agents.iter().filter(|a| a.name.to_lowercase().contains(&name.to_lowercase())).collect()
         } else {

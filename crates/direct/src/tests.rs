@@ -196,6 +196,7 @@ async fn resolve_reuses_the_device_list_and_refetches_on_a_miss() {
     assert_eq!(ctl.resolve("atom").await.unwrap(), "relay://hc-2", "a name the cached list lacks is looked up afresh");
     assert_eq!(hub.hits("/m/agents").len(), 2);
     assert_eq!(ctl.resolve("atom").await.unwrap(), "relay://hc-2");
+    assert_eq!(ctl.resolve("relay://hc-2").await.unwrap(), "relay://hc-2", "the address the dashboard shows");
     assert!(ctl.resolve("nope").await.unwrap_err().starts_with("no device matching 'nope'"));
     assert_eq!(hub.hits("/m/agents").len(), 3);
 }

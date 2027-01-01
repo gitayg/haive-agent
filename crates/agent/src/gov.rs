@@ -511,7 +511,7 @@ fn view_frame(p: &Pending, status: u16, body: &[u8]) {
     let key = (p.ctl_fp.clone(), p.op.clone());
     let mut m = views().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(v) = m.get_mut(&key) {
-        if v.recorded.elapsed() < VIEW_WINDOW && status == 200 {
+        if v.recorded.elapsed() < VIEW_WINDOW && (200..300).contains(&status) {
             v.count += 1;
             v.bytes_out += body.len();
             v.last = p.clone();
