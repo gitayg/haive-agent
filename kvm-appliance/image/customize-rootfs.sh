@@ -76,6 +76,8 @@ else
 # This board has no accounts: it is managed from its hub.
 users: []
 EOF
+  # And none when the setup partition cannot be read, where it would fall back to its own default.
+  printf 'users: []\n' > /etc/cloud/cloud.cfg.d/99-kvm-lock.cfg
 fi
 /opt/kvm/system/kvm-lock.sh
 

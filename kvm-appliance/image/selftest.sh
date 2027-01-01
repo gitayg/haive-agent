@@ -9,7 +9,7 @@ listens() { ss -Hltn "sport = :$1" | grep -q .; }
 within() { local _; for _ in $(seq "$1"); do "${@:2}" && return 0; sleep 1; done; return 1; }
 KEY=/run/selftest-key
 login() { ssh -n -i "$KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@" 2>/dev/null; }
-units() { systemctl list-units --plain --no-legend --state=active,activating "$@" | grep -q .; }
+units() { systemctl list-units --plain --no-legend --type=service --state=active,activating "$@" | grep -q .; }
 
 ok "no account but the system's" not awk -F: '($3 >= 1000 && $3 < 65000) {f=1} END {exit !f}' /etc/passwd
 ok "no account has a password" not awk -F: '$2 !~ /^[!*]/ {f=1} END {exit !f}' /etc/shadow
@@ -37,4 +37,4 @@ if [ -x /opt/kvm/gateway/venv/bin/python ]; then
   ok "  and refuses without the code" eval 'c="$(curl -sk -o /dev/null -w "%{http_code}" https://127.0.0.1:8080/api/media)"; [ "$c" = 401 ]'
   ok "the agent runs" /usr/local/bin/it-ai --version
 fi
-[ "$bad" = 0 ] && echo "selftest: ok" || { systemctl --failed --no-legend --plain; echo "selftest: FAILED"; }
+[ "$bad" = 0 ] && echo "selftest: ok" || { awk -F: '$3 >= 1000' /etc/passwd; systemctl --failed --no-legend --plain; systemctl list-units --plain --no-legend '*getty*'; journalctl -u kvm-gateway -u kvm-firstboot --no-pager -n 30; echo "selftest: FAILED"; }

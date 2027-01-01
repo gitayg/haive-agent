@@ -12,6 +12,7 @@ EnvironmentFile=-/etc/kvm/gateway.env
 # ustreamer captures HDMI-RX (/dev/video-hdmirx or /dev/video0) and serves MJPEG on :8081.
 # On RK3588 use hardware JPEG when available; otherwise plain MJPEG. See video.py for the H.264 path.
 ExecStartPre=/opt/kvm/system/wait-capture.sh
+WorkingDirectory=/opt/kvm/gateway
 ExecStart=/opt/kvm/gateway/venv/bin/python -m kvmgw
 Restart=always
 RestartSec=2
