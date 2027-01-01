@@ -22,7 +22,8 @@ use super::{tcp, tidy, Found};
 // ───────────────────────── NetBIOS node status (UDP 137) ─────────────────────────
 
 /// Ask the host its NetBIOS names. Sets the device name from the computer's <00> unique name when
-/// nothing more exact is known; the workgroup/domain and the logged-in user are parsed too.
+/// nothing more exact is known; the workgroup and user are parsed but
+/// not reported: there is no field for them, and neither says which system it runs.
 pub fn netbios(ip: Ipv4Addr, f: &mut Found) {
     let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else { return };
     if sock.set_read_timeout(Some(Duration::from_millis(1200))).is_err() {
@@ -37,11 +38,6 @@ pub fn netbios(ip: Ipv4Addr, f: &mut Found) {
     if let Some(info) = parse_nbstat(&buf[..n]) {
         if f.name.is_empty() && !info.computer.is_empty() {
             f.name = tidy(&info.computer);
-        }
-        if f.os.is_empty() && !info.workgroup.is_empty() {
-            // Not an OS version, but it tells you the host is a Windows/SMB member and of which
-            // workgroup or domain; a later SNMP/WinRM probe overwrites this if it runs.
-            f.os = tidy(&format!("NetBIOS host in {}", info.workgroup));
         }
         if !f.sources.contains(&"netbios") {
             f.sources.push("netbios");
@@ -115,12 +111,15 @@ pub fn amt(ip: Ipv4Addr, port: u16, f: &mut Found) {
     if !server.contains("Active Management Technology") {
         return;
     }
-    let ver = amt_version(&server).unwrap_or_default();
-    f.add("amt", "Intel", "Active Management Technology", &ver);
+    // AMT is a part inside the PC: its name and version are not the PC's maker, model or firmware.
+    let ver = amt_version(&server).map(|v| format!(" {v}")).unwrap_or_default();
+    if !f.sources.contains(&"amt") {
+        f.sources.push("amt");
+    }
     f.weak(
         "amt-exposed",
         "high",
-        format!("Intel AMT/vPro out-of-band management answers on the network (port {port}); it can power, reimage and control this PC below the operating system. Restrict it to a management network or disable it in the firmware."),
+        format!("Intel AMT/vPro{ver} out-of-band management answers on the network (port {port}); it can power, reimage and control this PC below the operating system. Restrict it to a management network or disable it in the firmware."),
     );
     f.weak(
         "amt-plaintext",
@@ -129,17 +128,19 @@ pub fn amt(ip: Ipv4Addr, port: u16, f: &mut Found) {
     );
 }
 
-/// The TLS AMT port (16993): record the exposure and read the host name from its certificate.
+/// The TLS AMT port (16993): open, and with a certificate. The port number alone is not proof of
+/// AMT, so the finding says "looks like".
 pub fn amt_tls(ip: Ipv4Addr, f: &mut Found) {
+    let Some(mut s) = tcp(ip, 16993) else { return };
+    let Some(cn) = tls_cn_on(&mut s) else { return };
+    if f.name.is_empty() {
+        f.name = tidy(&cn);
+    }
     f.weak(
         "amt-exposed",
-        "high",
-        "Intel AMT/vPro out-of-band management answers on the network (port 16993, TLS); it can power, reimage and control this PC below the operating system. Restrict it to a management network or disable it in the firmware.".into(),
+        "medium",
+        "Port 16993 answers with TLS, which looks like Intel AMT/vPro: it can power and control a PC below the operating system. If it is AMT, restrict it to a management network or disable it in the firmware.".into(),
     );
-    if !f.sources.contains(&"amt") {
-        f.add("amt", "Intel", "Active Management Technology", "");
-    }
-    tls_cn(ip, 16993, f, "");
 }
 
 /// "Intel(R) Active Management Technology 12.0.64" -> "12.0.64".
@@ -170,7 +171,7 @@ pub fn rdp(ip: Ipv4Addr, f: &mut Found) {
     let Some(mut s) = tcp(ip, 3389) else { return };
     let Some(proto) = rdp_negotiate(&mut s) else { return };
     if f.os.is_empty() {
-        f.os = "Windows (Remote Desktop)".into();
+        f.os = "Remote Desktop host (usually Windows)".into();
     }
     if !f.sources.contains(&"rdp") {
         f.sources.push("rdp");
@@ -253,6 +254,11 @@ fn rdp_negotiate(s: &mut TcpStream) -> Option<u32> {
     if rest.get(1) != Some(&0xd0) {
         return None; // X.224 code is not Connection Confirm
     }
+    // A Negotiation Failure is type 0x03. Only "TLS not allowed" (2) and "no certificate" (3) mean
+    // the host falls back to legacy security; any other reason says nothing about it.
+    if rest.get(6) == Some(&0x03) {
+        return Some(if matches!(rest.get(10), Some(2 | 3)) { 0 } else { u32::MAX });
+    }
     // An RDP Negotiation Response is type 0x02, length 0x0008, then the selected protocol (u32 LE).
     if let Some(w) = rest.windows(8).find(|w| w[0] == 0x02 && w[2] == 0x08 && w[3] == 0x00) {
         return Some(u32::from_le_bytes([w[4], w[5], w[6], w[7]]));
@@ -266,7 +272,35 @@ fn rdp_negotiate(s: &mut TcpStream) -> Option<u32> {
 fn tls_cn_on(s: &mut TcpStream) -> Option<String> {
     s.write_all(&client_hello()).ok()?;
     let der = read_server_cert(s)?;
-    cn_from_cert(&der)
+    cn_from_cert(subject_of(&der)?)
+}
+
+/// One DER element: (tag, content, what follows it).
+fn der_next(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (tag, l) = (*b.first()?, *b.get(1)? as usize);
+    let (len, at) = if l < 0x80 {
+        (l, 2)
+    } else {
+        let n = l & 0x7f;
+        if n == 0 || n > 3 {
+            return None;
+        }
+        (b.get(2..2 + n)?.iter().fold(0, |a, x| a << 8 | *x as usize), 2 + n)
+    };
+    Some((tag, b.get(at..at + len)?, &b[at + len..]))
+}
+
+/// The subject of a certificate. The issuer, which has a CN of its own, comes before it.
+fn subject_of(der: &[u8]) -> Option<&[u8]> {
+    let (_, cert, _) = der_next(der)?;
+    let (_, mut rest, _) = der_next(cert)?;
+    if rest.first() == Some(&0xa0) {
+        rest = der_next(rest)?.2; // version
+    }
+    for _ in 0..4 {
+        rest = der_next(rest)?.2; // serial, signature algorithm, issuer, validity
+    }
+    der_next(rest).map(|x| x.1)
 }
 
 /// A TLS 1.2 ClientHello (no SNI, so the server returns its default certificate; offers only up to
@@ -352,7 +386,7 @@ fn first_cert(hs: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-/// The first Common Name in a certificate's DER, found by its AttributeType OID (2.5.4.3).
+/// The first Common Name in a certificate's subject, found by its AttributeType OID (2.5.4.3).
 fn cn_from_cert(der: &[u8]) -> Option<String> {
     const CN_OID: [u8; 5] = [0x06, 0x03, 0x55, 0x04, 0x03];
     let mut i = 0;

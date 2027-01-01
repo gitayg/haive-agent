@@ -126,31 +126,33 @@ pub fn is_schneider(name: &str) -> bool {
     ["schneider", "telemecanique", "modicon", "square d"].iter().any(|k| n.contains(k))
 }
 
-/// Schneider UMAS over Modbus/TCP (function 0x5A), READ_PLC_INFO: an unauthenticated read that
-/// both confirms a Schneider controller and is, by answering with no reservation or password, a
-/// finding in itself — the program can be read, and with a reservation stopped or changed. Run
-/// only once the device already looks like Schneider, never against an arbitrary Modbus device.
+/// Schneider UMAS over Modbus/TCP (function 0x5A), READ_ID: confirms a Schneider controller and
+/// that its programming protocol is reachable from here. Whether an application password is set is
+/// NOT tested: a protected controller answers READ_ID too. Run only once the device already looks
+/// like Schneider, never against an arbitrary Modbus device.
 pub fn umas(ip: Ipv4Addr, port: u16, f: &mut Found) {
     let Some(mut s) = tcp(ip, port) else { return };
-    // MBAP (unit 0xff) + 0x5A (UMAS) + pairing key 0x00 + UMAS function 0x02 (READ_PLC_INFO).
+    // MBAP (unit 0xff) + 0x5A (UMAS) + pairing key 0x00 + UMAS function 0x02 (READ_ID).
     let Some(r) = ask(&mut s, &[0, 1, 0, 0, 0, 4, 0xff, 0x5a, 0x00, 0x02]) else { return };
-    // A UMAS reply echoes function 0x5A in the PDU (offset 7); a Modbus exception would be 0xDA.
-    if r.get(7) != Some(&0x5a) {
+    if !umas_ok(&r) {
         return;
     }
-    if f.maker.is_empty() {
-        f.add("umas", "Schneider Electric", "", "");
-    } else if !f.sources.contains(&"umas") {
+    f.add("umas", "Schneider Electric", "", "");
+    if !f.sources.contains(&"umas") {
         f.sources.push("umas");
     }
     f.weak(
-        "umas-open",
-        "high",
-        "The controller answers Schneider's UMAS protocol on Modbus/TCP with no reservation or password: anyone on the network can read its program, and by taking a reservation could stop or change it. Set an application password and limit who can reach Modbus/TCP (port 502).".into(),
+        "umas-reachable",
+        "medium",
+        "The controller's programming protocol (Schneider UMAS, port 502) can be reached from this network. Whether an application password protects it was not tested. Check that one is set, and limit who can reach port 502.".into(),
     );
-    // Model and firmware are not parsed from UMAS here: the field layout is device-specific and
-    // needs a real capture to read safely. Modbus Read-Device-Identification is the authoritative
-    // source for those; UMAS adds the confirmation and the finding.
+    // Model and firmware come from Modbus identification: UMAS's layout needs a real capture.
+}
+
+/// A UMAS success: function 0x5A, the pairing key, then status 0xFE (0xFD is an error, and a
+/// Modbus exception has function 0xDA).
+fn umas_ok(r: &[u8]) -> bool {
+    r.get(7) == Some(&0x5a) && r.get(9) == Some(&0xfe)
 }
 
 fn modbus_objects(r: &[u8]) -> Vec<(u8, String)> {
@@ -312,6 +314,14 @@ pub mod tests {
         assert!(is_schneider("Square D"));
         assert!(!is_schneider("Siemens AG"));
         assert!(!is_schneider(""));
+    }
+
+    #[test]
+    fn only_a_umas_success_counts() {
+        assert!(umas_ok(&[0, 1, 0, 0, 0, 5, 0xff, 0x5a, 0, 0xfe, 1]));
+        assert!(!umas_ok(&[0, 1, 0, 0, 0, 5, 0xff, 0x5a, 0, 0xfd, 1])); // UMAS error
+        assert!(!umas_ok(&[0, 1, 0, 0, 0, 3, 0xff, 0xda, 1])); // Modbus exception
+        assert!(!umas_ok(&[]));
     }
 
     pub fn enip_answer() -> Vec<u8> {

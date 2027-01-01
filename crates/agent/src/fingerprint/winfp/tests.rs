@@ -159,3 +159,24 @@ fn first_cert_waits_for_a_complete_message() {
         let _ = first_cert(&hs[..n]);
     }
 }
+
+fn tlv(tag: u8, v: &[u8]) -> Vec<u8> {
+    let mut o = vec![tag, 0x82, (v.len() >> 8) as u8, v.len() as u8];
+    o.extend(v);
+    o
+}
+
+#[test]
+fn the_host_name_is_the_subject_not_the_issuer() {
+    let name = |n: &str| {
+        let mut v = vec![0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, n.len() as u8];
+        v.extend(n.as_bytes());
+        tlv(0x30, &v)
+    };
+    let tbs = [tlv(0xa0, &[2, 1, 2]), tlv(2, &[1]), tlv(0x30, &[]), name("Corp Issuing CA"), tlv(0x30, &[]), name("pc7.corp.lan")].concat();
+    let der = tlv(0x30, &tlv(0x30, &tbs));
+    assert_eq!(cn_from_cert(subject_of(&der).unwrap()).as_deref(), Some("pc7.corp.lan"));
+    for n in 0..der.len() {
+        let _ = subject_of(&der[..n]);
+    }
+}
