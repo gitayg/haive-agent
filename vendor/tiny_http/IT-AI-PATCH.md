@@ -1,6 +1,6 @@
 # tiny_http 0.12.0, patched for IT-AI
 
-Upstream 0.12.0 as published, with seven changes, each marked `IT-AI patch` in the source:
+Upstream 0.12.0 as published, with eight changes, each marked `IT-AI patch` in the source:
 
 1. `src/util/equal_reader.rs`: dropping an unread body allocated a buffer the size of the
    declared remainder (`vec![0; remaining]`). One request claiming a huge `Content-Length`
@@ -53,3 +53,8 @@ and `content_length_http10` fail on macOS on the unpatched crate too.
    with any remote address, body and response writer, as HTTP/1.0. E2E1 (`crates/agent/src/e2edev.rs`)
    opens a sealed request and passes it to the same `handle()` a LAN request reaches, then seals
    what was written. The same function is the hub's patch 6.
+
+8. `TCP_NODELAY` on every accepted connection (`src/connection.rs` `Listener::accept`). An answer over
+   about 870 bytes leaves in more than one write, and with Nagle on the last waited some 40 ms for the
+   client's delayed acknowledgement. Measured on `itai screen` over a local hub: 64 ms a frame before,
+   27 ms after.

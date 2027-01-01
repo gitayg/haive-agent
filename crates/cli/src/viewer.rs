@@ -231,11 +231,19 @@ if(s.seq!==seq){{seq=s.seq;await new Promise(r=>{{f.onload=f.onerror=r;f.src='fr
 
 pub(crate) fn open_browser(url: &str) {
     #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(url).spawn();
+    let mut c = std::process::Command::new("open");
+    #[cfg(target_os = "macos")]
+    c.arg(url);
     #[cfg(windows)]
-    let r = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    let mut c = std::process::Command::new("cmd");
+    #[cfg(windows)]
+    c.args(["/C", "start", "", url]);
     #[cfg(not(any(target_os = "macos", windows)))]
-    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    let mut c = std::process::Command::new("xdg-open");
+    #[cfg(not(any(target_os = "macos", windows)))]
+    c.arg(url);
+    // What the browser prints is not this program's.
+    let r = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
     if r.is_err() {
         eprintln!("itai: open {url} in a browser");
     }

@@ -1057,7 +1057,16 @@ for 30 minutes is closed.
 (default 4), `--no-open`, `--save FILE` (one frame, then exit). Frames are the device's JPEG
 snapshots fetched one after another, so expect a few per second through the hub. On a strict device
 a viewer is audited as a first record plus a summary every 30 s (outcome `viewed`: how many frames,
-how many bytes). When the hub refuses `itai shell` on a device that is not strict, its message
+how many bytes).
+2.9.0 (agent 3.76.0, hub 4.0.0): `itai screen <device>` is a live screen with the mouse, the keyboard,
+the clipboard and files, still end to end; `--view-only` only looks. On a strict device an approver is
+asked once for each live screen, and the keys and frames are summed up in the audit every 30 s. With an
+older agent or hub it shows snapshots as before. `itai login <hub>` keeps the hub's address and the
+token in `~/.it-ai/itai.json` (readable by you only) and makes `itai://` links open this program, which
+is what **Open in itai** on the dashboard's device page uses; a link names a device and nothing else.
+`itai logout` removes both.
+
+When the hub refuses `itai shell` on a device that is not strict, its message
 (hub 3.51.0) says that an admin can lower the shell tier or turn on strict governance.
 
 3.33.0: an actor label that is not plain ASCII (an MCP session is named like

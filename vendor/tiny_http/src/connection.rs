@@ -26,7 +26,12 @@ impl Listener {
         match self {
             Self::Tcp(l) => l
                 .accept()
-                .map(|(conn, addr)| (Connection::from(conn), Some(addr))),
+                .map(|(conn, addr)| {
+                    // IT-AI patch: an answer leaves in more than one write, and with Nagle on the last
+                    // waits some 40 ms for the client to acknowledge the one before.
+                    let _ = conn.set_nodelay(true);
+                    (Connection::from(conn), Some(addr))
+                }),
             #[cfg(unix)]
             Self::Unix(l) => l.accept().map(|(conn, _)| (Connection::from(conn), None)),
         }

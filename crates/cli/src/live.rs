@@ -201,6 +201,7 @@ impl Live<'_> {
     /// One request to the local page. Only `127.0.0.1:<port>` / `localhost:<port>` as the Host (a web
     /// page elsewhere cannot rebind its name to it) and only under the random path.
     async fn serve(&self, mut sock: TcpStream) -> std::io::Result<()> {
+        sock.set_nodelay(true)?;
         let mut buf = Vec::new();
         let end = loop {
             if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -238,10 +239,12 @@ impl Live<'_> {
             "HTTP/1.1 {st} -\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nConnection: close\r\n\r\n",
             b.len()
         );
-        sock.write_all(head.as_bytes()).await?;
+        // In one piece, and sent at once: in two, the second waits 40 ms for the first to be answered.
+        let mut all = head.into_bytes();
         if st != 204 {
-            sock.write_all(&b).await?;
+            all.extend_from_slice(&b);
         }
+        sock.write_all(&all).await?;
         sock.shutdown().await
     }
 }

@@ -193,13 +193,18 @@ The interactive shell (agent 3.31.0) is ordinary E2E1 requests: `/shell/open`, t
 `/shell/read?sid=…&from=N` (`X-Shell-Ended: 1` once the shell exited and was read out), `/shell/input`,
 `/shell/resize`, `/shell/close`. `itai shell` marks them private: LAN-direct or E2E1, never the relay.
 
-`itai screen` / `itai camera` (agent 3.32.0) are the same: the device's JPEG snapshots (`/frame`,
-`/camera`) one request each, shown in a page `itai` serves on 127.0.0.1, so the hub carries every
-frame sealed. On a strict device the first frame is an audit record and the rest are summed up every
-30 s (outcome `viewed`).
+`itai camera` and, on an agent before 3.76.0, `itai screen` (agent 3.32.0) are the same: the device's
+JPEG snapshots (`/frame`, `/camera`) one request each, shown in a page `itai` serves on 127.0.0.1, so
+the hub carries every frame sealed. On a strict device the first frame is an audit record and the rest
+are summed up every 30 s (outcome `viewed`).
 
-Still to come: screen and camera streams as one sealed message per frame (faster than snapshots), the same sealed
-messages straight to the LAN listener, and the controller-key registration against MCP tokens.
+`itai screen` with agent 3.76.0 and hub 4.0.0 is the live screen: `/screen`, `/input`, `/sas` and
+`/clipboard` inside E2E1, under a lease the hub signs for (docs/SCREEN-PROTOCOL.md, "End to end, from
+itai"). The hub sees that there is a live screen, when, and how much is sent; not the screen, nor what
+is typed or pasted.
+
+Still to come: the same sealed messages straight to the LAN listener, and the controller-key
+registration against MCP tokens.
 
 ## 5. Governance: `hub-readable` (default)
 

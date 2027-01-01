@@ -134,6 +134,25 @@ session, the same one that injects input. On Linux the agent needs the desktop's
 the clipboard handle for the agent's lifetime, because on X11 the content lives only as long
 as its owner.
 
+## End to end, from itai (agent 3.76.0, hub 4.0.0, `POST /screen/live`)
+
+`itai screen` asks for the screen and sends input inside E2E1 (docs/PQ-CHANNEL.md), where every request
+needs a capability the hub signed. One for each frame would be slow, so the hub signs for a lease:
+
+- `POST /screen/live` with `{"id": "<window>", "mode": "view"|"control"}` and a `live_view` or
+  `live_control` capability opens the lease, or renews it, for 60 s. The answer has the device's
+  `screen` abilities and `platform`. `"end": true` ends it. `itai` renews every 25 s while its page is
+  open, so when the hub stops signing (a revoked token, a changed policy), it is over within a minute.
+- While it lasts, `GET /screen` needs no capability, and with `control` neither do `POST /input`,
+  `POST /sas`, `/clipboard` and `/clipboard/file`. Nothing else is covered.
+- It belongs to the controller's key and the hub token that opened it, and exists in E2E1 only: a
+  request on the LAN listener or through the relay cannot use it.
+- `POST /input` also takes an array of events, done in order.
+
+Under strict governance the device asks an approver before the first one, as its policy says for the
+input tier (`control`) or the screenshot tier (`view`). Renewals do not ask again, and after a lapse a
+new one does. The opening is one audit record; frames and inputs are summed up every 30 s.
+
 ## Over the LAN (agent 3.58.0, `POST /screen/rtc`)
 
 The same frames and input on a WebRTC data channel between the browser and the device, when both

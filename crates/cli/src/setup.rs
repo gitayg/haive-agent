@@ -221,9 +221,16 @@ fn link(on: bool) -> Result<(), String> {
         };
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let text = format!("[Desktop Entry]\nType=Application\nName=itai live screen\nExec=\"{}\" open %u\nNoDisplay=true\nTerminal=false\nMimeType=x-scheme-handler/itai;\n", me()?);
+    let text = format!("[Desktop Entry]\nType=Application\nName=itai live screen\nExec={} open %u\nNoDisplay=true\nTerminal=false\nMimeType=x-scheme-handler/itai;\n", exec(&me()?));
     std::fs::write(&f, text).map_err(|e| format!("{}: {e}", f.display()))?;
     run("xdg-mime", &["default", name, "x-scheme-handler/itai"])
+}
+
+/// The program as a .desktop file has it: in quotes only where it needs them, as xdg-open alone (without
+/// a desktop's own opener) does not take them.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn exec(p: &str) -> String {
+    if p.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-+".contains(&b)) { p.into() } else { format!("\"{p}\"") }
 }
 
 /// The device a link names: `itai://screen/hc-…`, as the hub writes it.

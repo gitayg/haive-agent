@@ -197,10 +197,10 @@ mod raw {
                 let e = std::io::Error::last_os_error();
                 match e.raw_os_error() {
                     Some(libc::ENOBUFS | libc::EAGAIN | libc::EINTR) => std::thread::sleep(std::time::Duration::from_millis(5)),
-                    _ => return Err(format!("the sweep could not go on: {e}")),
+                    _ => return Err(format!("discovery could not go on: {e}")),
                 }
             }
-            Err("the sweep could not go on: the network card takes no more".into())
+            Err("discovery could not go on: the network card takes no more".into())
         }
 
         pub fn recv(&self, buf: &mut [u8]) -> Option<usize> {

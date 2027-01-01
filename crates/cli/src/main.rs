@@ -419,8 +419,15 @@ async fn cmd_put(ctl: &Controller, target: &str, local: &str, remote_dir: &Optio
     Ok(())
 }
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() {
+fn main() {
+    // Windows gives a program's first thread 1 MB of stack, which this one's commands do not fit in.
+    let t = std::thread::Builder::new().stack_size(8 << 20).spawn(|| tokio::runtime::Builder::new_current_thread().enable_all().build().expect("async runtime").block_on(command()));
+    if t.expect("main thread").join().is_err() {
+        std::process::exit(101);
+    }
+}
+
+async fn command() {
     it_ai_crypto::startup_gate();
     it_ai_direct::install_crypto_provider();
     let cli = Cli::parse();
