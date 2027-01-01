@@ -4,7 +4,9 @@
 #
 # moorai-kvm.txt has KEY=value lines (the hub makes it): KVM_HUB_URL, KVM_ENROLL_TOKEN,
 # KVM_CONNECTOR_NAME, KVM_AUTH_TOKEN. It is deleted once read, as it holds an enrollment token.
-# The access code opens the console and is the password of the `moorai` account.
+# The access code (KVM_AUTH_TOKEN) opens the web console ONLY. It is NOT an OS credential: the
+# `moorai` account stays password-locked and SSH is keys-only, so a leaked console code can never
+# be used to log in or gain root.
 set -euo pipefail
 ENVF="${KVM_ENV_FILE:-/etc/kvm/gateway.env}"
 USER_NAME="${KVM_USER:-moorai}"
@@ -50,10 +52,33 @@ fi
 if ! grep -qE '^KVM_AUTH_TOKEN=.+' "$ENVF"; then
   code="$(od -An -tx1 -N20 /dev/urandom | tr -d ' \n')"
   put KVM_AUTH_TOKEN "$code"
-  echo "firstboot: made an access code"
-  # Nobody has seen it, so leave it where the card's owner can read it.
-  [ -z "$setup" ] || printf 'Access code of this board (console, and password of the account "%s"):\r\n%s\r\n' "$USER_NAME" "$code" > "$setup/kvm-access.txt"
+  echo "firstboot: made a web console access code"
+  # First provisioning only: nobody has seen it yet, so leave the WEB CONSOLE code where the
+  # card's owner can read it, then have them delete the file. It is not an OS/root credential
+  # (the account is locked and SSH is keys-only), so a stolen card yields at most console access.
+  [ -z "$setup" ] || printf 'HaiveKVM web console access code:\r\n%s\r\n\r\nThis opens the web console only (it is NOT an SSH/OS password).\r\nDelete this file once you have noted the code.\r\n' "$code" > "$setup/kvm-access.txt"
 fi
-if [ -n "$code" ] && id "$USER_NAME" >/dev/null 2>&1; then echo "$USER_NAME:$code" | chpasswd; fi
+# The `moorai` account stays password-locked (set in the image); the web console code is never
+# used as an OS password, so there is nothing to chpasswd here.
+
+# Self-signed TLS cert for the web console, so the access token and all HID/video/media control
+# are encrypted on the wire rather than sent in cleartext. Generated once; key kept owner-only.
+TLSDIR="${KVM_STATE:-/var/lib/kvm}/tls"
+if [ ! -s "$TLSDIR/cert.pem" ] || [ ! -s "$TLSDIR/key.pem" ]; then
+  if command -v openssl >/dev/null; then
+    mkdir -p "$TLSDIR"; chmod 700 "$TLSDIR"
+    if openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+        -keyout "$TLSDIR/key.pem" -out "$TLSDIR/cert.pem" -days 3650 \
+        -subj "/CN=moorai-kvm" >/dev/null 2>&1; then
+      chmod 600 "$TLSDIR/key.pem"; chmod 644 "$TLSDIR/cert.pem"
+      echo "firstboot: generated a self-signed TLS cert for the web console"
+    else
+      echo "firstboot: TLS cert generation failed; console will serve plaintext HTTP" >&2
+      rm -f "$TLSDIR/key.pem" "$TLSDIR/cert.pem"
+    fi
+  else
+    echo "firstboot: openssl not found; console will serve plaintext HTTP" >&2
+  fi
+fi
 sync
 [ "$setup" != /run/kvm/setup ] || umount /run/kvm/setup

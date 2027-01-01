@@ -18,9 +18,16 @@ PKGS="$(grep -vE '^\s*#|^\s*$' /opt/kvm/image/packages.txt | tr '\n' ' ')"
 apt-get $APT_OPTS update
 apt-get $APT_OPTS install -y --no-install-recommends $PKGS
 
-# --- ustreamer (HDMI input / USB capture -> MJPEG) built from source, pinned ---
+# --- ustreamer (HDMI input / USB capture -> MJPEG) built from source, pinned to a commit ---
+# Pin to an immutable commit, not the movable tag `v6.11`, so a moved tag or a compromised
+# upstream can't slip attacker-controlled C into this root-run capture service. The SHA is the
+# commit that tag `v6.11` pointed to (git tag -> peeled commit).
+USTREAMER_SHA="dfeefe5a1cd7bdfbe217bea0e268b549745e2698"
 if ! command -v ustreamer >/dev/null; then
-  git clone --depth 1 -b v6.11 https://github.com/pikvm/ustreamer /tmp/ustreamer
+  git clone --filter=blob:none https://github.com/pikvm/ustreamer /tmp/ustreamer
+  git -C /tmp/ustreamer checkout -q "$USTREAMER_SHA"
+  got="$(git -C /tmp/ustreamer rev-parse HEAD)"
+  [ "$got" = "$USTREAMER_SHA" ] || { echo "ustreamer commit mismatch: got $got want $USTREAMER_SHA" >&2; exit 1; }
   make -C /tmp/ustreamer WITH_GPIO=0 WITH_SYSTEMD=0 WITH_JANUS=0 -j"$(nproc)"
   install -m0755 /tmp/ustreamer/ustreamer /usr/bin/ustreamer
   rm -rf /tmp/ustreamer
@@ -49,22 +56,32 @@ fi
 u-boot-update
 cat /boot/extlinux/extlinux.conf
 
-# --- accounts: one, `moorai`, whose password each board gets at its first start (firstboot.sh) ---
+# --- accounts: one, `moorai`, kept password-locked; admin is via the hub-enrolled agent or an
+# operator-provisioned SSH key, never a network password. The web console access code is a
+# SEPARATE secret (the gateway token) and is never the OS login password. ---
 useradd -m -s /bin/bash -G sudo,video moorai
 passwd -l moorai
 if [ "$FAMILY" = radxa ]; then
   # The first start makes radxa/radxa and rock/rock, and turns SSH off.
   sed -i -E '/^\s*(add_user|user_append_group)\b/d; /^\s*disable_service ssh/d; /^\s*if headless enable_service ssh/d' /mnt/setup/before.txt
 else
-  # cloud-init makes ubuntu/ubuntu.
+  # cloud-init: no default users; SSH password auth off (keys only).
   cat > /mnt/setup/user-data <<'EOF'
 #cloud-config
-# The board's account is "moorai"; its password is the access code.
+# The board's account is "moorai" (password-locked). SSH password login is disabled; use keys.
 users: []
-ssh_pwauth: true
+ssh_pwauth: false
 EOF
 fi
 systemctl enable ssh.service || systemctl enable ssh.socket
+# Harden sshd: no password logins (keys only) and no direct root login. The web console access
+# code is not an OS credential, so it can never be used to SSH in even if it leaks.
+install -d -m0755 /etc/ssh/sshd_config.d
+cat > /etc/ssh/sshd_config.d/10-kvm-hardening.conf <<'EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+EOF
 
 # --- services ---
 systemctl enable kvm-gadget.service kvm-gateway.service kvm-firstboot.service kvm-enroll.service

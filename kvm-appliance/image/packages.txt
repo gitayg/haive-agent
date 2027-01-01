@@ -3,6 +3,8 @@
 python3
 python3-venv
 python3-pip
+# TLS cert generation for the web console (firstboot)
+openssl
 # virtual media (mtools => build/populate FAT images without mounting)
 mtools
 dosfstools
