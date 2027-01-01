@@ -82,7 +82,8 @@ and SSH is off.
   own; and the boot loader, before the system starts, answers a serial cable on the debug pins. Whether it also answers a USB
   keyboard is to be tried on each board. Lock the board away where that matters.
 - **Boards made from 1.0.0** have an account `moorai` whose password is the console's access code, with `sudo`, on SSH and on
-  a connected keyboard. Write the new image, or lock them from the hub's terminal:
+  a connected keyboard, and their console does not start. Write the new image. Until then, lock them from the hub's
+  terminal:
 
   ```bash
   curl -fsSL https://raw.githubusercontent.com/gitayg/haive-agent/kvm-v1.1.0/kvm-appliance/system/kvm-lock.sh | sudo bash
