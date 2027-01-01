@@ -105,7 +105,8 @@ fn modbus_objects(r: &[u8]) -> Vec<(u8, String)> {
     out
 }
 
-/// EtherNet/IP ListIdentity: vendor number, revision, product name.
+/// EtherNet/IP ListIdentity: the whole CIP Identity object — vendor, device type, product code,
+/// revision, serial number and product name (pycomm3's `ListIdentity` / Identity-object reads).
 pub fn enip(ip: Ipv4Addr, port: u16, f: &mut Found) {
     let Some(mut s) = tcp(ip, port) else { return };
     let mut req = [0u8; 24];
@@ -118,8 +119,15 @@ pub fn enip(ip: Ipv4Addr, port: u16, f: &mut Found) {
             r.extend(&b[..n]);
         }
     }
-    if let Some((vendor, name, rev)) = enip_identity(&r) {
-        f.add("ethernet-ip", cip_vendor(vendor), &name, &rev);
+    if let Some(id) = enip_identity(&r) {
+        // The product name carries the catalog ("1756-L83E/B"); where a device omits it, fall back
+        // to its CIP device-profile so the row still says what kind of thing it is.
+        let model = if id.name.is_empty() { cip_device_type(id.device_type).to_string() } else { id.name.clone() };
+        f.add("ethernet-ip", cip_vendor(id.vendor), &model, &id.revision);
+        // Serial number: the controller's own, reported as Rockwell tools show it (8 hex digits).
+        if f.serial.is_empty() && id.serial != 0 {
+            f.serial = format!("{:08X}", id.serial);
+        }
     }
 }
 
@@ -138,18 +146,47 @@ fn cip_vendor(id: u16) -> &'static str {
     }
 }
 
-fn enip_identity(r: &[u8]) -> Option<(u16, String, String)> {
+/// The CIP device profile (Identity object "Device Type"), for the well-established ODVA profiles.
+/// Used only as a model fallback when a device gives no product name, so an unlisted code is
+/// harmless (it simply adds nothing).
+fn cip_device_type(id: u16) -> &'static str {
+    match id {
+        0x00 => "generic device",
+        0x02 => "AC drive",
+        0x07 => "discrete I/O",
+        0x0c => "communications adapter",
+        0x0e => "programmable logic controller",
+        0x18 => "human-machine interface",
+        0x2b => "embedded component",
+        _ => "",
+    }
+}
+
+/// The parsed CIP Identity object from a List Identity reply.
+struct CipIdentity {
+    vendor: u16,
+    device_type: u16,
+    revision: String,
+    serial: u32,
+    name: String,
+}
+
+fn enip_identity(r: &[u8]) -> Option<CipIdentity> {
     let n = |i: usize| Some(u16::from_le_bytes([*r.get(i)?, *r.get(i + 1)?]));
     if r.first() != Some(&0x63) || n(26)? != 0x0c {
         return None;
     }
-    // Header 24, count 2, type 2, length 2, protocol 2, address 16.
+    // Encap header 24, item count 2, item type 2, item length 2, protocol 2, socket address 16,
+    // then the Identity object: vendor(2) device_type(2) product_code(2) revision(2) status(2)
+    // serial(4) name_len(1) name(n) state(1).
     let vendor = n(48)?;
+    let device_type = n(50)?;
     let (major, minor) = (*r.get(54)?, *r.get(55)?);
+    let serial = u32::from_le_bytes([*r.get(58)?, *r.get(59)?, *r.get(60)?, *r.get(61)?]);
     let len = *r.get(62)? as usize;
     // "1756-L83E/B" or "1769-L33ER/A LOGIX5333ER"
     let name = text(r.get(63..63 + len)?);
-    Some((vendor, name, format!("{major}.{minor:03}")))
+    Some(CipIdentity { vendor, device_type, revision: format!("{major}.{minor:03}"), serial, name })
 }
 
 #[cfg(test)]
@@ -179,7 +216,9 @@ pub mod tests {
         let name = b"1756-L83E/B";
         let mut r = vec![0; 63];
         (r[0], r[24], r[26]) = (0x63, 1, 0x0c);
-        (r[48], r[54], r[55], r[62]) = (1, 33, 11, name.len() as u8);
+        // Rockwell (1), device type 0x0e (PLC), revision 33.011, serial 0x00A1B2C3.
+        (r[48], r[50], r[54], r[55], r[62]) = (1, 0x0e, 33, 11, name.len() as u8);
+        r[58..62].copy_from_slice(&0x00A1B2C3u32.to_le_bytes());
         r.extend(name);
         r
     }
@@ -205,7 +244,34 @@ pub mod tests {
         assert_eq!(s7_component(&s7_component_answer(), 5), Some("S C-X4U284992018".into()));
         assert_eq!(s7_component(&s7_component_answer(), 7), Some("6ES7 511-1AK02-0AB0".into()));
         assert_eq!(modbus_objects(&modbus_answer())[1..], [(1, "BMX P34 2020".to_string()), (2, "v2.9".to_string())]);
-        assert_eq!(enip_identity(&enip_answer()), Some((1, "1756-L83E/B".into(), "33.011".into())));
+        let id = enip_identity(&enip_answer()).expect("identity");
+        assert_eq!((id.vendor, id.name.as_str(), id.revision.as_str(), id.serial), (1, "1756-L83E/B", "33.011", 0x00A1B2C3));
+    }
+
+    #[test]
+    fn enriches_a_rockwell_controllogix() {
+        let id = enip_identity(&enip_answer()).expect("identity");
+        assert_eq!(cip_vendor(id.vendor), "Rockwell Automation");
+        assert_eq!(cip_device_type(id.device_type), "programmable logic controller");
+        let mut f = super::Found::default();
+        f.add("ethernet-ip", cip_vendor(id.vendor), &id.name, &id.revision);
+        if f.serial.is_empty() && id.serial != 0 {
+            f.serial = format!("{:08X}", id.serial);
+        }
+        assert_eq!((f.maker.as_str(), f.model.as_str(), f.firmware.as_str(), f.serial.as_str()),
+            ("Rockwell Automation", "1756-L83E/B", "33.011", "00A1B2C3"));
+    }
+
+    #[test]
+    fn falls_back_to_device_profile_when_unnamed() {
+        // A device that answers List Identity with no product name still gets a kind from its
+        // CIP device profile (here a Rockwell communications adapter).
+        let mut r = vec![0u8; 63];
+        (r[0], r[24], r[26]) = (0x63, 1, 0x0c);
+        (r[48], r[50]) = (1, 0x0c); // Rockwell, comms adapter; name length byte (62) stays 0
+        let id = enip_identity(&r).expect("identity");
+        assert_eq!(id.name, "");
+        assert_eq!(cip_device_type(id.device_type), "communications adapter");
     }
 
     /// A List Identity answer from a Honeywell ControlEdge controller (CIP Vendor ID 3).
@@ -223,12 +289,12 @@ pub mod tests {
         assert_eq!(cip_vendor(3), "Honeywell");
         assert_eq!(cip_vendor(1), "Rockwell Automation");
         assert_eq!(cip_vendor(9999), "");
-        let (vendor, name, rev) = enip_identity(&honeywell_enip_answer()).expect("identity");
-        assert_eq!(vendor, 3);
-        assert_eq!(name, "ControlEdge 900");
-        assert_eq!(rev, "5.002");
+        let id = enip_identity(&honeywell_enip_answer()).expect("identity");
+        assert_eq!(id.vendor, 3);
+        assert_eq!(id.name, "ControlEdge 900");
+        assert_eq!(id.revision, "5.002");
         let mut f = super::Found::default();
-        f.add("ethernet-ip", cip_vendor(vendor), &name, &rev);
+        f.add("ethernet-ip", cip_vendor(id.vendor), &id.name, &id.revision);
         assert_eq!(f.maker, "Honeywell");
         assert_eq!(f.model, "ControlEdge 900");
         assert!(f.sources.contains(&"ethernet-ip"));
