@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+pub mod beside;
 mod extended;
 mod names;
 pub mod progress;
@@ -709,7 +710,7 @@ fn local_subnets() -> Vec<Cidr> {
 /// "2: eth0    inet 192.168.1.23/24 brd 192.168.1.255 scope global eth0".
 fn parse_local_subnets(text: &str) -> Vec<Cidr> {
     let mut out = Vec::new();
-    for line in text.lines() {
+    for line in text.lines().filter(|l| !beside::is_borrowed(l)) {
         let mut it = line.split_whitespace();
         while let Some(tok) = it.next() {
             if tok == "inet" {
@@ -758,6 +759,7 @@ fn bare_cables() -> Vec<String> {
 #[cfg(target_os = "linux")]
 fn parse_local_ifaces(text: &str) -> Vec<(String, Ipv4Addr, Cidr)> {
     text.lines()
+        .filter(|l| !beside::is_borrowed(l))
         .filter_map(|line| {
             let iface = line.split_whitespace().nth(1)?;
             let at = line.split_whitespace().skip_while(|t| *t != "inet").nth(1)?;

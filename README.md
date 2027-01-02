@@ -625,13 +625,21 @@ firmware. An unknown mode counts as passive, and of two entries that cover an ad
 which also finds a device on the same wire whose address is outside this computer's own subnet. Linux only, as root or with
 `CAP_NET_RAW`; private ranges only; never a passive network, and OT networks inside the range are left out of an IT sweep. It sends
 nothing unless this computer has an address in one of the networks listed. ARP is a broadcast, so the rate is held to 500 a second,
-200 on OT. What is outside the own subnet gets an address and a hardware maker only (`off_subnet`). `"background": true` answers at
+200 on OT. What is outside the own subnet is listed with an address and a hardware maker only (`off_subnet`). `"background": true` answers at
 once; `GET /discover/status` says how far it is and then holds the result, `POST /discover/stop` stops it, and one sweep runs at a
 time. `scripts/test-extended-sweep.sh` runs it against real interfaces.
 From 3.75.0 it also looks out of the computer's cables that have no address, or only one it gave itself (169.254), as one into a lab
 where nothing hands out addresses; the notes say which connections it looked out of, and which cables it left out as their network is
 not listed. Every address is asked twice, the second time as an ARP probe (from 0.0.0.0), which devices that ignore other
 subnets answer too. So a /16 takes about 5 minutes per connection, 11 on OT.
+
+**Asking a device of another subnet (3.77.0).** `/identify` and `/fingerprint` also work on a device that is on the same wire but
+has an address of another subnet. Linux only, as root or with `CAP_NET_RAW` and `CAP_NET_ADMIN`; private addresses only, and only
+with the device's hardware address (`mac`), which has to answer for that address on one of the computer's connections. The agent
+looks for an address in the device's /24 that nobody has (three ARP probes each, from .250 down), takes it as a /32 with a route to
+that one device, asks, and gives it back. No other traffic goes that way, no other program sends from it, and if the agent dies the
+kernel drops both after 5 minutes. Two limits: a device whose own subnet is smaller than a /24 may not answer, and a computer that
+is off cannot say that the address is its own. `scripts/test-beside.sh` runs it against real interfaces.
 
 From 3.66.0 each discovered host carries two exposure flags, computed from the LAN only (never an external scan): `public_ip`
 when its address is globally routable (reachable from the internet directly), and `internet_path` when this agent itself reaches

@@ -6,7 +6,7 @@
 //!
 //! A device on the same wire answers ARP whatever subnet it was set up for, so this finds the one
 //! that was given an address nobody expects, which a sweep of the own subnet cannot. What is found
-//! outside the own subnet has an address and a maker only: nothing else can be asked of it from here.
+//! outside the own subnet has an address and a maker only, until it is asked by itself (`beside`).
 //!
 //! ARP is what every computer sends before it talks to a neighbour; nothing is connected to. But it
 //! is a broadcast that each device on the wire has to look at, so the rate is held down, more on OT.
@@ -39,6 +39,12 @@ pub fn networks(scope: &Scope) -> Vec<ScopeNet> {
     scope.nets.iter().filter(|n| n.extended && n.mode != Mode::Passive && n.cidr.prefix >= WIDEST && private(&n.cidr)).cloned().collect()
 }
 
+/// An address in one of those ranges.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn private_ip(ip: Ipv4Addr) -> bool {
+    Cidr::parse(&format!("{ip}/32")).is_some_and(|c| private(&c))
+}
+
 fn private(c: &Cidr) -> bool {
     ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"].iter().filter_map(|p| Cidr::parse(p)).any(|p| p.prefix <= c.prefix && p.contains(Ipv4Addr::from(c.base)))
 }
@@ -56,7 +62,7 @@ pub fn addresses<'a>(net: &Cidr, spare: &'a [Cidr], own: Ipv4Addr) -> impl Itera
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn request(mac: [u8; 6], own: Ipv4Addr, ip: Ipv4Addr) -> [u8; 42] {
+pub fn request(mac: [u8; 6], own: Ipv4Addr, ip: Ipv4Addr) -> [u8; 42] {
     let mut f = [0u8; 42];
     f[..6].fill(0xff);
     f[6..12].copy_from_slice(&mac);
@@ -146,7 +152,7 @@ pub fn sweep(iface: &str, own: Ipv4Addr, net: &ScopeNet, spare: &[Cidr]) -> Resu
 }
 
 #[cfg(target_os = "linux")]
-mod raw {
+pub mod raw {
     const ARP: u16 = 0x0806;
 
     pub struct Socket {

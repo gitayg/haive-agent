@@ -7,7 +7,7 @@
 //! Only reads: SNMP, ONVIF GetDeviceInformation, IPP Get-Printer-Attributes, device web
 //! pages, and for OT the identification request each protocol has (S7 SZL, Modbus "read device
 //! identification", EtherNet/IP ListIdentity). Runs only for an address on one of this device's
-//! own subnets, on a network an admin set to `fingerprint` mode. A switch or router is also asked
+//! own subnets, or on the same wire (netscan/beside.rs), on a network an admin set to `fingerprint` mode. A switch or router is also asked
 //! what is connected to it (switch.rs).
 //!
 //! Logins: only the read-only ones the admin gave for that network, each tried once per device,
@@ -131,11 +131,12 @@ pub fn run(v: &Value) -> Result<Value, String> {
     if Mode::of(v, class) != Mode::Fingerprint {
         return Err("this network's mode does not allow fingerprinting".into());
     }
-    if !crate::netscan::is_local_ipv4(ip) {
-        return Err("that address is not on one of this device's own subnets".into());
-    }
     let _doing = crate::doing::Doing::with(ip);
+    let way = crate::netscan::beside::way(ip, v["mac"].as_str().unwrap_or(""))?;
     let matched = same_device(ip, v)?;
+    if way.is_some() && !matched {
+        return Err("it did not answer on the connection it was found on".into());
+    }
     let (l, unknown) = logins(v);
     let mut f = probe(ip, class, &l, v["maker"].as_str().unwrap_or(""));
     if unknown {

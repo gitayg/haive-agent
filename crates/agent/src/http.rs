@@ -1579,7 +1579,7 @@ fn discover_ep(req: &mut Request) -> Resp {
 
 /// On-demand deep identification of ONE neighbour. The hub posts the target address, the
 /// network class it was seen on, and the open ports an earlier sweep found; the probe reads
-/// SSDP/mDNS/HTTP to say what the device is. It refuses a non-local target and never actively
+/// SSDP/mDNS/HTTP to say what the device is. It refuses a target that is not on a local wire and never actively
 /// probes an OT-class host (identify.rs enforces both).
 fn identify_ep(req: &mut Request) -> Resp {
     let mut b = String::new();
@@ -1594,11 +1594,17 @@ fn identify_ep(req: &mut Request) -> Resp {
         .and_then(|x| x.as_array())
         .map(|a| a.iter().filter_map(|p| p.as_u64().map(|n| n as u16)).collect())
         .unwrap_or_default();
-    let asks = crate::netscan::is_local_ipv4(ip) && mode_asks(&v, class);
-    let mut matched = false;
+    let asks = mode_asks(&v, class);
+    let (mut matched, mut _way) = (false, None);
     if asks {
         let _doing = crate::doing::Doing::with(ip);
+        // One on the same wire with an address of another subnet can be asked too (3.77.0).
+        match crate::netscan::beside::way(ip, v["mac"].as_str().unwrap_or("")) {
+            Ok(w) => _way = w,
+            Err(e) => return json_resp(&serde_json::json!({"ok": false, "error": e}), 200),
+        }
         match crate::fingerprint::same_device(ip, &v) {
+            Ok(false) if _way.is_some() => return json_resp(&serde_json::json!({"ok": false, "error": "it did not answer on the connection it was found on"}), 200),
             Ok(m) => matched = m,
             Err(e) => return json_resp(&serde_json::json!({"ok": false, "error": e}), 200),
         }

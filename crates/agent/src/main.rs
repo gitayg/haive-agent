@@ -376,7 +376,7 @@ fn collect_sysinfo() -> serde_json::Value {
     let nets = sysinfo::Networks::new_with_refreshed_list();
     let mut interfaces: Vec<serde_json::Value> = Vec::new();
     for (name, data) in &nets {
-        for ipn in data.ip_networks() {
+        for ipn in data.ip_networks().iter().filter(|n| !netscan::beside::borrowing(n.addr)) {
             interfaces.push(serde_json::json!({"name": name, "addr": ipn.addr.to_string()}));
         }
     }

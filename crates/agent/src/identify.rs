@@ -107,7 +107,7 @@ struct Found {
 pub fn identify(ip: Ipv4Addr, class: NetClass, mode: Mode, ports: &[u16]) -> Identity {
     let mut id = Identity { ip: ip.to_string(), confidence: "none", at: now(), ..Default::default() };
 
-    if !crate::netscan::is_local_ipv4(ip) {
+    if !crate::netscan::beside::reachable(ip) {
         id.signals.push("refused: that address is not on one of this device's own subnets".into());
         return id;
     }
