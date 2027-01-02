@@ -641,6 +641,11 @@ that one device, asks, and gives it back. No other traffic goes that way, no oth
 kernel drops both after 5 minutes. Two limits: a device whose own subnet is smaller than a /24 may not answer, and a computer that
 is off cannot say that the address is its own. `scripts/test-beside.sh` runs it against real interfaces.
 
+**Waking a computer (3.78.0).** `GET /wol?mac=` sends a Wake-on-LAN packet out of every connection of the computer, to the whole
+wire and to the subnet, and answers on which ones (`sent`, `failed`). Before 3.78.0 it left only by the connection with the default
+route, so a computer behind a second cable never got it. Nothing answers such a packet: whether it worked shows when the computer is
+back. `scripts/test-wol.sh` runs it against real interfaces.
+
 From 3.66.0 each discovered host carries two exposure flags, computed from the LAN only (never an external scan): `public_ip`
 when its address is globally routable (reachable from the internet directly), and `internet_path` when this agent itself reaches
 the internet and the host shares its subnet (a path out — not air-gapped). The hub turns these into a device badge.

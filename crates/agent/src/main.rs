@@ -77,6 +77,7 @@ mod tls;
 mod wayland;
 mod wingetflags;
 mod winservice;
+mod wol;
 #[cfg(windows)]
 mod winsession;
 #[cfg(windows)]
