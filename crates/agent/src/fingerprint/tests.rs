@@ -281,3 +281,35 @@ fn another_device_with_the_address_is_not_asked() {
     // This machine refuses or takes a connection: it is there.
     assert_eq!(reach(ME), "answers");
 }
+
+/// A screen server: it greets first, then answers the version with `then`.
+fn screen(hello: &'static [u8], then: &'static [u8]) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut s = l.accept().unwrap().0;
+        s.write_all(hello).unwrap();
+        let mut b = [0; 64];
+        if s.read(&mut b).unwrap_or(0) > 0 {
+            let _ = s.write_all(then);
+            assert_eq!(s.read(&mut b).unwrap_or(0), 0, "more than its version was sent");
+        }
+    });
+    port
+}
+
+#[test]
+fn a_screen_anyone_may_view_is_told_from_one_with_a_password() {
+    let weak = |hello, then| {
+        let mut f = Found::default();
+        panel::vnc(ME, screen(hello, then), &mut f);
+        f.weak.first().map(|w| w.0)
+    };
+    assert_eq!(weak(b"RFB 003.008\n", &[2, 2, 1]), Some("vnc-open"));
+    assert_eq!(weak(b"RFB 003.008\n", &[1, 2]), Some("vnc"));
+    assert_eq!(weak(b"RFB 003.003\n", &[0, 0, 0, 1]), Some("vnc-open"));
+    assert_eq!(weak(b"RFB 003.003\n", &[0, 0, 0, 2]), Some("vnc"));
+    assert_eq!(weak(b"RFB 003.008\n", &[0]), Some("vnc"), "it refused");
+    assert_eq!(weak(b"SSH-2.0-whatever\r\n", &[]), None);
+    assert!(panel::is_weintek("Weintek Labs") && !panel::is_weintek("Schneider Electric"));
+}

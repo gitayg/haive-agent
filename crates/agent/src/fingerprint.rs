@@ -18,6 +18,7 @@ mod bacnet;
 mod epm;
 mod melsoft;
 mod opcua;
+mod panel;
 mod ot;
 mod pnio_cm;
 // Profinet DCP is an L2 multicast sweep, not a per-host probe: netscan::discover runs the sweep
@@ -47,6 +48,8 @@ const OT_PORTS: &[u16] = &[23, 80, 102, 443, 502, 44818, 135, 4840];
 
 #[derive(Default, Debug, Clone)]
 pub struct Found {
+    /// The TCP ports that were tried and are open.
+    pub open: Vec<u16>,
     pub maker: String,
     pub model: String,
     pub firmware: String,
@@ -144,7 +147,7 @@ pub fn run(v: &Value) -> Result<Value, String> {
     }
     let weak: Vec<Value> = f.weak.iter().map(|(id, sev, text)| json!({"id": id, "severity": sev, "text": text})).collect();
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    Ok(json!({"ip": ip.to_string(), "maker": f.maker, "model": f.model, "firmware": f.firmware, "serial": f.serial, "os": f.os, "name": f.name, "sources": f.sources, "weak": weak, "problems": f.problems, "switch": f.switch, "mac_matched": matched, "at": at}))
+    Ok(json!({"ip": ip.to_string(), "maker": f.maker, "model": f.model, "firmware": f.firmware, "serial": f.serial, "os": f.os, "name": f.name, "sources": f.sources, "weak": weak, "problems": f.problems, "open": f.open, "switch": f.switch, "mac_matched": matched, "at": at}))
 }
 
 /// Two networks can use one address (192.168.1.1): with the hardware address the hub means in
@@ -195,6 +198,11 @@ fn probe(ip: Ipv4Addr, class: NetClass, l: &Logins, maker: &str) -> Found {
         h.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
     };
     let has = |p: u16| open.contains(&p);
+    f.open = open.clone();
+    if ot && panel::is_weintek(maker) {
+        let more = panel::weintek(ip, &mut f);
+        f.open.extend(more);
+    }
 
     if has(102) {
         step("asking its model over Siemens S7");

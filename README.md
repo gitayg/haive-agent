@@ -641,6 +641,11 @@ that one device, asks, and gives it back. No other traffic goes that way, no oth
 kernel drops both after 5 minutes. Two limits: a device whose own subnet is smaller than a /24 may not answer, and a computer that
 is off cannot say that the address is its own. `scripts/test-beside.sh` runs it against real interfaces.
 
+**Operator panels (3.79.0).** A device with Weintek's hardware address is also tried on FTP, VNC, 8000 and 20248, one connection at a
+time. Nothing is loaded or changed. VNC is asked which sign-in it wants and left there: one that wants none is reported as a weak
+setting. Port 2000 (pass-through) is not tried, as a connection there can disturb the panel's line to its controller. `/fingerprint`
+answers with the open ports it found (`open`). The model is not among what these ports say.
+
 **Waking a computer (3.78.0).** `GET /wol?mac=` sends a Wake-on-LAN packet out of every connection of the computer, to the whole
 wire and to the subnet, and answers on which ones (`sent`, `failed`). Before 3.78.0 it left only by the connection with the default
 route, so a computer behind a second cable never got it. Nothing answers such a packet: whether it worked shows when the computer is
